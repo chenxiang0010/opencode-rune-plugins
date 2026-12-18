@@ -1,0 +1,11 @@
+{
+  "name": "@code-yeongyu/lsp-tools-mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Standalone Language Server Protocol tools exposed as a stdio MCP server.",
+  "license": "MIT",
+  "bin": {
+    "omo-lsp": "./src/cli.ts"
+  }
+}

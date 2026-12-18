@@ -1,0 +1,16 @@
+# 个人壁纸不入库，使用者自备
+rune-wallpaper/bg.png
+rune-wallpaper/bg.webp
+rune-wallpaper/bg-source.jpg
+rune-wallpaper/bg.prev-*.webp
+
+# 从 opencode.ai 抓取的官方文档（版权归官方，仅本地参考）
+docs/
+
+# 系统与编辑器垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

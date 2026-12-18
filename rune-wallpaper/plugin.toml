@@ -1,0 +1,22 @@
+#:schema ../docs/official-plugin.schema.json
+id = "rune-wallpaper"
+name = "Background"
+version = "0.0.1"
+contract = "1.22"
+capabilities = ["process"]
+description = "Change the window background image, or its opacity."
+entry = "init.js"
+authors = ["YG"]
+os = ["windows"]
+
+[[stores]]
+name = "src"
+scope = "global"
+
+[[stores]]
+name = "opacity"
+scope = "global"
+
+[[stores]]
+name = "pluginDir"
+scope = "global"

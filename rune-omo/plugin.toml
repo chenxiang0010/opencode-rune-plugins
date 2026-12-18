@@ -1,0 +1,15 @@
+#:schema ../docs/official-plugin.schema.json
+id = "rune-omo"
+name = "OMO"
+version = "0.0.1"
+contract = "1.22"
+capabilities = ["process", "server-write"]
+description = "Install the OMO plugin per server, edit its options, and pick a model and thinking level for each agent."
+entry = "init.js"
+authors = ["YG"]
+os = ["windows"]
+
+
+
+
+

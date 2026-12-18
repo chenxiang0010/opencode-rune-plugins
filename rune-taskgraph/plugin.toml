@@ -1,0 +1,8 @@
+#:schema ../docs/official-plugin.schema.json
+id = "taskgraph"
+name = "Task graph"
+version = "0.0.1"
+contract = "1.22"
+entry = "init.js"
+description = "Live subagent hierarchy of the session on screen, as a tree or a card graph."
+homepage = "https://github.com/anak1n-twelf/rune-taskgraph"

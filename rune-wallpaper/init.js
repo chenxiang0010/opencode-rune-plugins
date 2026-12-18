@@ -1,0 +1,412 @@
+// 窗口背景图 —— OpenCode Rune 桌面端 GUI 插件（窗口部分）
+//
+// 窗口 VM 里只能 require 三个模块：@opencode/plugin、@opencode/ui、@rune/signal。
+// 写错模块名会被静默丢弃，所以这里只用这三个。
+
+const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
+
+// 插件 id，要跟 plugin.toml 里的一致；换图片时靠它定位插件目录
+const PLUGIN_ID = "rune-wallpaper";
+
+// 自带的默认图。Images.Load 按插件目录的相对路径读
+// 用 WebP：同样画质下体积只有 PNG 的 1/17，加载和显存占用都更省
+const DEFAULT_SRC = "bg.webp";
+// 默认不透明度：0.15，压得够低才不挡字
+const DEFAULT_OPACITY = 0.15;
+// 原图可能 3840x2160 有 6.5MB，先缩到 2560 再上 GPU，省显存也省加载时间
+const MAX_SIZE = 2560;
+// 选图转 WebP 时的画质，82 是体积和画质的平衡点
+const WEBP_QUALITY = 82;
+// 加载期间铺的底色，用主题背景色，避免闪一下白
+const PLACEHOLDER = "bg-base";
+
+// 设置页不透明度滑杆的范围（百分比）。存进 Store 的仍是 0~1 的小数
+const OPACITY_MIN_PCT = 5;
+const OPACITY_MAX_PCT = 50;
+const OPACITY_STEP_PCT = 5;
+
+// 选择图片时允许的扩展名（Images.Load 能解的格式）
+const IMAGE_EXTS = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "avif"];
+
+module.exports = plugin.defineWindow(function (ctx) {
+  const images = ctx.GetService("Images");
+  const store = ctx.GetService("Store");
+  const workspace = ctx.GetService("Workspace");
+  const process = ctx.GetService("Process");
+  const toast = ctx.GetService("Toast");
+  const layout = ctx.GetService("Layout");
+  const system = ctx.GetService("System");
+  const i18n = ctx.GetService("I18n");
+
+  // 取当前界面语言的文案。key 缺失时 I18n.T 会回退到 locales/en.json，再不行返回 key 本身
+  function t(key, args) {
+    return i18n.T(key, args);
+  }
+
+  // 两个持久化设置：图片文件名、不透明度。存在宿主数据库里，重启后还在
+  const src = store.Value("src", DEFAULT_SRC);
+  const opacity = store.Value("opacity", DEFAULT_OPACITY);
+  // 拖动滑杆时的实时值（0~1）。放内存里不写库，松手提交时才落到 opacity
+  const opacityPreview = store.Memory("opacityPreview", 0);
+  // 插件目录的真实路径。开发机上是 junction，解析后指回源码目录。
+  // 只用于设置页展示，解析失败就退回只显示文件名，不影响功能。
+  // 用 Value 不用 Memory：Rune 1.1.0 的 Store 桥只暴露了 Value / SessionValue。
+  const dirPath = store.Value("pluginDir", "");
+
+  // 当前生效的不透明度：拖动中用预览值，平时读已保存的设置
+  function liveOpacity() {
+    const p = Number(opacityPreview.Get());
+    return p > 0 ? p : opacity.Get();
+  }
+
+  // PowerShell 单引号字符串里，单引号要写两遍
+  function psQuote(text) {
+    return String(text).replace(/'/g, "''");
+  }
+
+  // 窗口插件的插件目录由宿主数据目录决定：dev 渠道是 %APPDATA%\rune-opencode，
+  // 稳定版是 %APPDATA%\rune-opencode.stable（beta 等渠道同理），不能写死。
+  // App.PluginDataDir() 返回 <data>\plugin-data\<id>，去掉末尾的 plugin-data\<id> 就是 <data>。
+  const app = ctx.GetService("App");
+
+  // 取当前渠道对应的 <data>\plugins\<id>；宿主没提供 App.PluginDataDir 时返回空串
+  function hostPluginDir() {
+    try {
+      const pdd = app && app.PluginDataDir ? String(app.PluginDataDir() || "") : "";
+      const m = /^(.*)[\\/]+plugin-data[\\/]+[^\\/]+[\\/]*$/i.exec(pdd);
+      if (m && m[1]) return m[1].replace(/[\\/]+$/, "") + "\\plugins\\" + PLUGIN_ID;
+    } catch (e) {
+      // 老宿主没有这个接口，交给 dirExpr 里的兜底
+    }
+    return "";
+  }
+
+  // 给 PowerShell 用的 $dir 赋值语句
+  function dirExpr() {
+    const real = hostPluginDir();
+    if (real) return "$dir = '" + psQuote(real) + "'";
+    // 兜底：按渠道优先找存在的目录（稳定版 prod 用 .stable，dev/local 用无后缀）
+    let channel = "";
+    try { channel = String(app && app.Channel ? app.Channel : ""); } catch (e) {}
+    const own = channel === "prod" ? "rune-opencode.stable" : channel === "beta" ? "rune-opencode.beta" : "rune-opencode";
+    const candidates = own === "rune-opencode" ? ["rune-opencode", "rune-opencode.stable"] : [own, "rune-opencode"];
+    const paths = candidates.map(function (d) {
+      return "Join-Path $env:APPDATA '" + d + "\\plugins\\" + PLUGIN_ID + "'";
+    });
+    return "$dir = @(" + paths.join(", ") + ") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1";
+  }
+
+  // 跑一段 PowerShell，返回 stdout。失败时返回 null，调用方自己决定怎么提示
+  async function ps(script, timeout) {
+    const result = await process.RunAsync({
+      program: "powershell",
+      args: ["-NoProfile", "-NonInteractive", "-Command", script],
+      timeout: timeout || 60,
+    });
+    if (!result.ok) {
+      const why = (result.stderr || result.error || t("err.unknown")).trim();
+      return { ok: false, why: why };
+    }
+    return { ok: true, out: (result.stdout || "").trim() };
+  }
+
+  // 解析插件目录的真实路径（junction 会指回源码目录），结果存进设置里。
+  // 每次启动都重算一遍：插件目录被挪走时缓存的旧路径会失效，重算比判断是否过期简单。
+  async function resolveDir() {
+    const r = await ps(
+      [
+        "$ErrorActionPreference = 'Stop'",
+        dirExpr(),
+        "if (-not (Test-Path -LiteralPath $dir)) { throw (" + psQuote(t("err.pluginDir")) + " + $dir) }",
+        "$item = Get-Item -LiteralPath $dir",
+        // junction 的 Target 在 PS 5.1 里是字符串，7 里可能是数组，统一取第一个
+        "if ($item.LinkType) { @($item.Target)[0] } else { $item.FullName }",
+      ].join("\n"),
+      20
+    );
+    if (r.ok && r.out) dirPath.Set(r.out);
+  }
+
+  // 当前背景图的完整路径，给设置页显示用
+  function currentPath() {
+    const name = src.Get();
+    const dir = dirPath.Get();
+    if (!dir) return name;
+    return dir.replace(/[\\/]+$/, "") + "\\" + name;
+  }
+
+  // 打开原生文件选择框，把选中的图转成 WebP 放进插件目录，然后切过去
+  async function pickImage() {
+    let picked;
+    try {
+      picked = await workspace.PickFileAsync({
+        title: t("pickImage.title"),
+        extensions: IMAGE_EXTS,
+      });
+    } catch (e) {
+      toast.Show({ title: t("toast.pickFailed"), description: String(e), variant: "error" });
+      return;
+    }
+    if (!picked || picked.length === 0) return;
+
+    const from = picked[0];
+    const extMatch = /\.([A-Za-z0-9]+)$/.exec(from);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "png";
+    // 每次都用新文件名：Images.Load 按 src 缓存，同名会拿到旧图
+    const stamp = system.Now();
+    const webpName = "bg-custom-" + stamp + ".webp";
+    const rawName = "bg-custom-" + stamp + "." + ext;
+
+    // 有 magick 就转 WebP（体积通常只剩 1/5），没有就原样复制。
+    // 两种情况都顺手清掉旧的自定义图，避免插件目录越堆越多。
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      dirExpr(),
+      "if (-not (Test-Path -LiteralPath $dir)) { throw (" + psQuote(t("err.pluginDir")) + " + $dir) }",
+      "$src = '" + psQuote(from) + "'",
+      "if (-not (Test-Path -LiteralPath $src)) { throw (" + psQuote(t("err.sourceImage")) + " + $src) }",
+      "Get-ChildItem -LiteralPath $dir -Filter 'bg-custom-*' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue",
+      "$magick = (Get-Command magick -ErrorAction SilentlyContinue).Source",
+      "if ($magick) {",
+      "  $out = Join-Path $dir '" + webpName + "'",
+      // 长边缩到 2560 以内，比例不动（画的时候 fit:cover 自己会裁）。
+      // 单独把 ErrorActionPreference 放松：magick 往 stderr 写警告时，
+      // Stop 模式会把它当成异常抛出，明明转换是成功的。
+      "  $ErrorActionPreference = 'Continue'",
+      "  & $magick $src -auto-orient -resize '" + MAX_SIZE + "x" + MAX_SIZE + ">' -quality " + WEBP_QUALITY + " $out 2>$null",
+      "  $ErrorActionPreference = 'Stop'",
+      "  if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $out)) {",
+      "    $len = (Get-Item -LiteralPath $out).Length",
+      "    $dim = ''",
+      "    try { $dim = (& $magick identify -format '%wx%h' $out 2>$null) } catch { }",
+      "    Write-Output ('webp|" + webpName + "|' + [math]::Round($len/1KB,1) + '|' + $dim)",
+      "    exit 0",
+      "  }",
+      "}",
+      // 没有 magick 或转换失败：原样复制，格式保持不变
+      "$raw = Join-Path $dir '" + rawName + "'",
+      "Copy-Item -LiteralPath $src -Destination $raw -Force",
+      "$len2 = (Get-Item -LiteralPath $raw).Length",
+      "Write-Output ('raw|" + rawName + "|' + [math]::Round($len2/1KB,1))",
+    ].join("\n");
+
+    const r = await ps(script, 120);
+    if (!r.ok) {
+      toast.Show({
+        title: t("toast.processFailed"),
+        description: r.why.slice(Math.max(0, r.why.length - 400)),
+        variant: "error",
+      });
+      return;
+    }
+
+    // 输出格式：webp|<文件名>|<KB>|<宽x高>  或  raw|<文件名>|<KB>
+    const parts = r.out.split("|");
+    const kind = parts[0];
+    const name = parts[1];
+    if (!name) {
+      toast.Show({ title: t("toast.processFailed"), description: t("toast.noOutputName"), variant: "error" });
+      return;
+    }
+
+    // Set 之后槽位的 render 会自动重跑（它读了 src），新图立刻生效
+    src.Set(name);
+    if (kind === "webp") {
+      toast.Show({
+        title: t("toast.changed"),
+        description: t("toast.changedWebp", { size: parts[2], dim: parts[3] || "" }),
+        variant: "success",
+      });
+    } else {
+      toast.Show({
+        title: t("toast.changed"),
+        description: t("toast.changedRaw", { ext: ext.toUpperCase(), size: parts[2] }),
+        variant: "default",
+      });
+    }
+  }
+
+  // 在文件管理器里定位当前背景图，方便手动替换
+  function revealCurrent() {
+    // 目录还没解析出来时只有文件名，Reveal 会找不到东西，先催一次解析
+    if (!dirPath.Get()) {
+      resolveDir()
+        .then(function () {
+          if (dirPath.Get()) system.Reveal(currentPath());
+        })
+        .catch(function () {});
+      toast.Show({ title: t("toast.locatingTitle"), description: t("toast.locatingDesc"), variant: "default" });
+      return;
+    }
+    try {
+      system.Reveal(currentPath());
+    } catch (e) {
+      toast.Show({ title: t("toast.revealFailed"), description: String(e), variant: "error" });
+    }
+  }
+
+  // 回到插件自带的图和不透明度
+  function resetAll() {
+    src.Set(DEFAULT_SRC);
+    opacity.Set(DEFAULT_OPACITY);
+    opacityPreview.Set(0);
+    toast.Show({ title: t("toast.reset"), variant: "success" });
+  }
+
+  // setup 阶段异步解析一次目录，拿到后设置页会自己刷新。
+  // 解析失败不影响插件本身，设置页退回只显示文件名，所以这里吞掉异常
+  resolveDir().catch(function () {});
+
+  // 铺满整窗的背景图层
+  ctx.AddSlot({
+    id: "wallpaper",
+    at: "window.overlay",
+    order: -100,
+    render: function (view) {
+      // 读设置和拖动预览：宿主会记住这几个依赖，一变这里就重跑
+      const source = src.Get();
+      const alpha = liveOpacity();
+
+      // 同一 src 返回同一个 ImageId，放 render 里调不会重复读盘
+      const image = images.Load(source, { maxSize: MAX_SIZE });
+      const state = images.State(image);
+
+      // 图片彻底失败就不画，窗口回到正常外观
+      if (state.status === "failed") {
+        return null;
+      }
+
+      // 状态、文件名、不透明度都进 version：
+      // 三者都不变时整帧零 JS 执行
+      const version = state.status + "|" + source + "|" + alpha;
+      return view.Memo("wallpaper", version, function () {
+        return ui.image({
+          key: "wallpaper-bg",
+          image: image,
+          w: "full",
+          h: "full",
+          fit: "cover",
+          opacity: alpha,
+          placeholder: PLACEHOLDER,
+        });
+      });
+    },
+  });
+
+  // 页面标题、命令名是注册时的静态字符串，切语言后要撤掉重注册；
+  // render 里的文案宿主会跟着语言自己重跑，不用管。
+  let registered = [];
+
+  // 撤回之前注册的全部贡献
+  function withdrawAll() {
+    for (const c of registered) {
+      try { c.Withdraw(); } catch (e) {}
+    }
+    registered = [];
+  }
+
+  // 注册全部贡献
+  function registerAll() {
+    withdrawAll();
+    registered = [
+      ctx.AddSettingsPage({
+    id: "wallpaper",
+    title: t("page.title"),
+    description: t("page.description"),
+    icon: "image",
+    entries: [
+      { id: "wallpaper-image", title: t("entry.image"), keywords: "wallpaper 背景 壁纸 图片 路径" },
+      { id: "wallpaper-opacity", title: t("entry.opacity"), keywords: "opacity 透明度 浓淡" },
+    ],
+    render: function (view) {
+      // 读三个设置，改完这里跟着刷新。
+      // 图片那一行读 src 和 dirPath：换图或目录解析完成后 description 要跟着变
+      const alpha = liveOpacity();
+      const fullPath = currentPath();
+
+      return ui.col({ key: "wp-page", gap: 20, pad: 4 }, [
+        ui.settingsList({ key: "wp-list-image", title: t("list.image") }, [
+          ui.settingsRow(
+            {
+              key: "wp-row-image",
+              id: "wallpaper-image",
+              title: t("row.image.title"),
+              // 直接显示文件路径，悬停也能看到完整的（路径长了会被截断）
+              description: fullPath,
+              help: fullPath,
+            },
+            ui.row({ key: "wp-image-actions", gap: 8 }, [
+              ui.button({
+                key: "wp-pick",
+                text: t("action.pick"),
+                variant: "primary",
+                icon: "image",
+                onPress: pickImage,
+              }),
+              ui.button({
+                key: "wp-reset",
+                text: t("action.reset"),
+                variant: "ghost",
+                onPress: resetAll,
+              }),
+              ui.iconButton({
+                key: "wp-reveal",
+                icon: "folder",
+                help: t("action.reveal"),
+                onPress: revealCurrent,
+              }),
+            ])
+          ),
+        ]),
+        ui.settingsList({ key: "wp-list-look", title: t("list.appearance") }, [
+          ui.settingsRow(
+            {
+              key: "wp-row-opacity",
+              id: "wallpaper-opacity",
+              title: t("row.opacity.title"),
+              description: t("row.opacity.description"),
+            },
+            ui.slider({
+              key: "wp-opacity-slider",
+              value: Math.round(alpha * 100),
+              min: OPACITY_MIN_PCT,
+              max: OPACITY_MAX_PCT,
+              step: OPACITY_STEP_PCT,
+              showValue: true,
+              w: 220,
+              onChange: function (event) {
+                // 1.22 的滑块事件带 numberValue（数字）和 committed（是否松手提交）
+                const next = Number(event.numberValue) / 100;
+                if (!(next > 0)) return;
+                if (event.committed) {
+                  opacity.Set(next);
+                  opacityPreview.Set(0);
+                } else {
+                  opacityPreview.Set(next);
+                }
+              },
+            })
+          ),
+        ]),
+      ]);
+    },
+  }),
+    ];
+
+    // 命令面板里也能直接跳到这个设置页
+    registered.push(ctx.AddCommand({
+      id: "settings",
+      title: t("command.settings"),
+      group: t("group.appearance"),
+      run: function () {
+        layout.OpenSettings("wallpaper");
+      },
+    }));
+  }
+
+  registerAll();
+
+  // 语言变了：撤掉旧贡献，用新语言重新注册
+  i18n.Changed.Connect(function () { registerAll(); });
+});

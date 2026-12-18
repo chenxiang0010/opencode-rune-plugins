@@ -1,0 +1,229 @@
+[
+  {
+    "id": "atlas",
+    "description": "Orchestrates work via subagent() to complete ALL tasks in a todo list until fully done. (Atlas - OhMyOpenCode)",
+    "mode": "primary",
+    "file": "vendor/agents/atlas.md",
+    "color": "#10B981"
+  },
+  {
+    "id": "explore",
+    "description": "Contextual grep for codebases. Answers \"Where is X?\", \"Which file has Y?\", \"Find the code that does Z\". Fire multiple in parallel for broad searches. Specify thoroughness: \"quick\" for basic, \"medium\" for moderate, \"very thorough\" for comprehensive analysis. (Explore - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/explore.md",
+    "permissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "shell",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "subagent",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  {
+    "id": "hephaestus",
+    "description": "Autonomous deep worker - explores thoroughly before acting, uses explore/librarian agents for context, completes tasks end-to-end and verifies with the project's own build and tests. (Hephaestus - OhMyOpenCode)",
+    "mode": "primary",
+    "file": "vendor/agents/hephaestus.md",
+    "color": "#D97706"
+  },
+  {
+    "id": "librarian",
+    "description": "Specialized codebase understanding agent for multi-repository analysis, searching remote codebases, retrieving official documentation, and finding implementation examples using GitHub CLI, Context7, and Web Search. MUST BE USED when users ask to look up code in remote repositories, explain library internals, or find usage examples in open source. (Librarian - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/librarian.md",
+    "permissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "shell",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "subagent",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  {
+    "id": "metis",
+    "description": "Pre-planning consultant that analyzes requests to identify hidden intentions, ambiguities, and AI failure points. (Metis - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/metis.md",
+    "permissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "shell",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "subagent",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  {
+    "id": "momus",
+    "description": "Expert reviewer for evaluating work plans against rigorous clarity, verifiability, and completeness standards. (Momus - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/momus.md",
+    "permissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "shell",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "subagent",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  {
+    "id": "multimodal-looker",
+    "description": "Analyze media files (PDFs, images, diagrams) that require interpretation beyond raw text. Extracts specific information or summaries from documents, describes visual content. Use when you need analyzed/extracted data rather than literal file contents. (Multimodal-Looker - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/multimodal-looker.md",
+    "permissions": [
+      {
+        "action": "*",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "read",
+        "resource": "*",
+        "effect": "allow"
+      }
+    ]
+  },
+  {
+    "id": "oracle",
+    "description": "Read-only consultation agent. High-IQ reasoning specialist for debugging hard problems and high-difficulty architecture design. (Oracle - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/oracle.md",
+    "permissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "shell",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "subagent",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  {
+    "id": "prometheus",
+    "description": "Plan agent (Prometheus - OhMyOpenCode)",
+    "mode": "primary",
+    "file": "vendor/agents/prometheus.md",
+    "color": "#FF5722",
+    "permissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "allow"
+      },
+      {
+        "action": "shell",
+        "resource": "*",
+        "effect": "allow"
+      },
+      {
+        "action": "webfetch",
+        "resource": "*",
+        "effect": "allow"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "allow"
+      }
+    ]
+  },
+  {
+    "id": "sisyphus-junior",
+    "description": "Focused task executor. Same discipline, no delegation. (Sisyphus-Junior - OhMyOpenCode)",
+    "mode": "subagent",
+    "file": "vendor/agents/sisyphus-junior.md",
+    "color": "#20B2AA",
+    "permissions": [
+      {
+        "action": "subagent",
+        "resource": "*",
+        "effect": "deny"
+      },
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ]
+  },
+  {
+    "id": "sisyphus",
+    "description": "Powerful AI orchestrator. Plans obsessively with todos, assesses search complexity before exploration, delegates to explore for internal code and librarian for external docs, consults oracle on hard problems, and verifies every delegated result itself. (Sisyphus - OhMyOpenCode)",
+    "mode": "primary",
+    "file": "vendor/agents/sisyphus.md",
+    "color": "#00CED1"
+  }
+]
