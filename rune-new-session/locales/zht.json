@@ -1,0 +1,22 @@
+{
+  "command.title": "新增工作階段到…",
+  "command.desc": "從任意伺服器的專案清單選一個目錄，在該目錄開新工作階段",
+  "command.group": "工作階段",
+  "dialog.title": "新增工作階段到…",
+  "dialog.search": "搜尋專案或目錄…",
+  "dialog.add": "新增專案…",
+  "dialog.cancel": "取消",
+  "dialog.empty": "沒有符合的專案",
+  "server.local": "本機",
+  "add.title": "選擇專案目錄",
+  "toast.openFailed": "開啟新工作階段失敗",
+  "dialog.noProjects": "暫無專案",
+  "dialog.wslError": "無法偵測 WSL 發行版：{{error}}",
+  "browse.title": "選擇專案目錄",
+  "browse.path": "輸入目錄路徑後按 Enter 跳轉",
+  "browse.up": "上一層",
+  "browse.pick": "選擇資料夾",
+  "browse.loading": "載入中…",
+  "browse.empty": "沒有子目錄",
+  "browse.error": "無法列出目錄：{{error}}"
+}

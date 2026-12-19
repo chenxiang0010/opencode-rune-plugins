@@ -1,0 +1,22 @@
+{
+  "command.title": "新建会话到…",
+  "command.desc": "从任意服务器的项目列表选一个目录，在该目录开新会话",
+  "command.group": "会话",
+  "dialog.title": "新建会话到…",
+  "dialog.search": "搜索项目或目录…",
+  "dialog.add": "添加新项目…",
+  "dialog.cancel": "取消",
+  "dialog.empty": "没有匹配的项目",
+  "server.local": "本机",
+  "add.title": "选择项目目录",
+  "toast.openFailed": "打开新会话失败",
+  "dialog.noProjects": "暂无项目",
+  "dialog.wslError": "无法检测 WSL 发行版：{{error}}",
+  "browse.title": "选择项目目录",
+  "browse.path": "输入目录路径后回车跳转",
+  "browse.up": "上一级",
+  "browse.pick": "选择文件夹",
+  "browse.loading": "加载中…",
+  "browse.empty": "没有子目录",
+  "browse.error": "无法列出目录：{{error}}"
+}

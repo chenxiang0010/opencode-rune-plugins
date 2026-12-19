@@ -1,0 +1,11 @@
+#:schema ../docs/official-plugin.schema.json
+id = "rune-new-session"
+name = "New session in…"
+version = "0.0.1"
+contract = "1.22"
+# process 用于跑 wsl.exe 枚举未启动的 WSL 发行版
+capabilities = ["process"]
+description = "Add a command and shortcut that starts a new session in a project picked from the server's project list."
+authors = ["YG"]
+entry = "init.js"
+os = ["windows"]

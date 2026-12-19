@@ -1,6 +1,6 @@
 # OpenCode Rune 插件
 
-给 [OpenCode Rune](https://github.com/anomalyco/opencode)（桌面版）写的五个插件。
+给 [OpenCode Rune](https://github.com/anomalyco/opencode)（桌面版）写的六个插件。
 
 | 插件 | 作用 | 来源 |
 | --- | --- | --- |
@@ -9,6 +9,7 @@
 | **rune-go-usage** | 会话统计、Go 额度标签和用量报表 | [anak1n-twelf/opencode-rune-usage](https://github.com/anak1n-twelf/opencode-rune-usage) |
 | **rune-taskgraph** | 把子 agent 层级画成树或卡片图 | [anak1n-twelf/rune-taskgraph](https://github.com/anak1n-twelf/rune-taskgraph) |
 | **rune-wallpaper** | 给窗口铺一层半透明背景图，可换图、调浓淡 | 自研 |
+| **rune-new-session** | 加一个「新建会话到…」命令和快捷键，从所有服务器（含 WSL）的项目列表选目录开新会话 | 自研 |
 
 rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
 
@@ -44,6 +45,17 @@ Home 视图上方多一行，粘 git 地址就能克隆。也可以 Ctrl+K 输�
 - 克隆时有实时进度条（解析 git 的 `--progress` 输出）
 - 可选浅克隆，勾上默认 `--depth 1`，层数可改
 - 克隆完自动注册项目并开一个新会话
+
+## rune-new-session
+
+**Ctrl+Alt+N**（命令面板里搜「新建会话到」）。
+
+- 从所有服务器（含 WSL）的项目列表里选一个目录，在该目录开新会话。原生 Ctrl+N 只能在「当前项目」和「默认目录」之间二选一，这个插件补上「指定项目」
+- 顶部用下拉框切换服务器，下面只列出当前服务器的项目；项目行做成紧凑的单行（字母图标 + 项目名 + 路径），和 Rune 自带的项目列表风格一致
+- 「添加新项目…」用插件自带的文件夹浏览弹窗（走 `/api/fs/list`）：Windows 本机和 WSL 都在应用内选目录，不再弹系统文件选择器；支持输入路径跳转、`~` 主目录、上一级，选定后登记项目并开新会话
+- WSL 发行版即使没在 Rune 里启动（`Servers.List()` 列不出来）也会被枚举出来显示，保证能给它添加项目；启动后还能列出已打开的项目
+- 项目多时弹窗可滚动，搜索框和底部按钮固定
+- 原生新建会话行为不变，只是多一个入口
 
 ## rune-wallpaper
 

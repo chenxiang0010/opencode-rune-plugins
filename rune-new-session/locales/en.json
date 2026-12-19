@@ -1,0 +1,22 @@
+{
+  "command.title": "New session in…",
+  "command.desc": "Pick a project from any server and start a new session there",
+  "command.group": "Session",
+  "dialog.title": "New session in…",
+  "dialog.search": "Search projects or directories…",
+  "dialog.add": "Add new project…",
+  "dialog.cancel": "Cancel",
+  "dialog.empty": "No matching projects",
+  "server.local": "This PC",
+  "add.title": "Choose a project folder",
+  "toast.openFailed": "Could not open the new session",
+  "dialog.noProjects": "No projects yet",
+  "dialog.wslError": "Could not list WSL distros: {{error}}",
+  "browse.title": "Choose project folder",
+  "browse.path": "Type a folder path and press Enter",
+  "browse.up": "Up",
+  "browse.pick": "Select folder",
+  "browse.loading": "Loading…",
+  "browse.empty": "No subfolders",
+  "browse.error": "Could not list folders: {{error}}"
+}
