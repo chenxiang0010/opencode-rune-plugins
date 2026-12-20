@@ -92,5 +92,7 @@
   "omo.presetMinimal": "極簡（4）",
   "omo.categoriesTitle": "Category 對應",
   "omo.categoryDesc": "把這個舊版 category 路由到指定 agent",
-  "omo.categoryDefault": "內建預設"
+  "omo.categoryDefault": "內建預設",
+  "omo.lsp": "LSP 程式碼工具（MCP）",
+  "omo.lspDesc": "給模型提供診斷、跳轉定義、尋找參考、符號、重新命名和格式化等程式碼工具；在服務程序內共用一個 LSP 管理器，不會每個會話各起一個 MCP 程序，不用可以關掉。"
 }

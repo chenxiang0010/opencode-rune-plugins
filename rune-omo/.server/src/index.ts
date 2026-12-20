@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { DISABLEABLE_BUILTINS, disabledAgentIDs, disablesBuiltinAgents, readAgents, selectAgents } from "./agents"
-import { LSP_ENTRY, findPackageRoot, readSkills } from "./assets"
+import { findPackageRoot, readSkills } from "./assets"
 import {
   backgroundCancelTool,
   backgroundOutputTool,
@@ -29,6 +29,7 @@ import {
   writeGoalFile,
   type GoalFile,
 } from "./goal"
+import { lspTools } from "./lsp-tools"
 import { lookAtTool } from "./look-at"
 import type { PromptFile, SessionLike } from "./sessions"
 import { normalizeSubagentInput } from "./mapping"
@@ -201,22 +202,6 @@ export default {
       )
       const skills = readSkills(root).filter((skill) => !disabledSkills.has(skill.id.toLowerCase()))
 
-      const disabledMcps = new Set(
-        Array.isArray(options.disabled_mcps) ? options.disabled_mcps.map((name) => String(name).toLowerCase()) : [],
-      )
-      if (!disabledMcps.has("lsp")) {
-        register(
-          await ctx.mcp.transform((editor) => {
-            if (editor.get("lsp")) return
-            editor.set("lsp", {
-              type: "local",
-              command: ["bun", resolve(root, LSP_ENTRY), "mcp"],
-              disabled: false,
-            })
-          }),
-        )
-      }
-
       // 允许用 prompts/<agent>.md 覆盖内置 prompt，prompts/<agent>.append.md 追加内容
       const withOverrides = selectAgents(readAgents(root), disabledAgentIDs(options.disabled_agents)).map((agent) => {
         let system = agent.system
@@ -354,6 +339,13 @@ export default {
         for (const tool of projectMemoryTools({ directoryFor: sessionDirectory })) editor.add(tool)
         for (const tool of projectDiagnosticsTools({ directoryFor: sessionDirectory })) editor.add(tool)
         for (const tool of checkpointTools({ directoryFor: sessionDirectory })) editor.add(tool)
+        // LSP 工具直接注册为原生工具，由服务进程内共享的 LSP 管理器执行，避免每个会话各起一个 MCP 进程
+        const disabledMcps = new Set(
+          Array.isArray(options.disabled_mcps) ? options.disabled_mcps.map((name) => String(name).toLowerCase()) : [],
+        )
+        if (!disabledMcps.has("lsp")) {
+          for (const tool of lspTools({ directoryFor: sessionDirectory })) editor.add(tool)
+        }
       }),
     )
 

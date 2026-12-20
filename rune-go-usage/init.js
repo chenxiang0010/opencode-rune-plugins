@@ -13,7 +13,6 @@ const model = require("./model");
 const Limits = require("./limits");
 const SS = require("./sessionstats");
 const util = require("./util");
-const consoleLib = require("./console");
 const Report = require("./report");
 
 const CHIP_TEXT = Object.freeze({ size: 12, color: "text-muted", tabular: true, noWrap: true });
@@ -36,7 +35,6 @@ function utcDate(ms) {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().slice(0, 10);
 }
 
-const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 module.exports = plugin.defineWindow((ctx) => {
   const f = util.new(ctx);
@@ -46,6 +44,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const layout = ctx.GetService("Layout");
   const commands = ctx.GetService("Commands");
   const store = ctx.GetService("Store");
+  const server = ctx.GetService("Server");
 
   // What the header chip and the bottom strip show; the defaults are what Desktop's version showed.
   const display = store.Value("displayPreferences", { chip: "remaining", sidebar: "remaining", number: "monthly" });
@@ -161,7 +160,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // The statistics on their own, without a card: the popover frames them and the side panel sets them
   // under its own "This session" heading.
-  function statsContent(stats, turnTps, withTitle) {
+  function statsContent(stats, turnTps, withTitle, hideCounts) {
     const rows = [];
     if (stats.llmMs > 0) {
       rows.push(detailRow(f.t("stats.llm"), SS.formatDuration(stats.llmMs)));
@@ -189,7 +188,9 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
     // The counts keep their own line: beside the title they pushed it out of the popover and off the panel.
-    children.push(ui.text(countsText(stats), { size: 11, color: "text-weak", tabular: true }));
+    if (!hideCounts) {
+      children.push(ui.text(countsText(stats), { size: 11, color: "text-weak", tabular: true }));
+    }
     if (withTitle) {
       children.push(ui.divider());
     }
@@ -617,167 +618,6 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // -------------------------------------------------------------------------------------------------------------
-  // Your usage: the local stats for today, 7 or 30 days, as Desktop's UsagePanel shows them (panel.tsx Details).
-
-  const server = ctx.GetService("Server");
-  // Its own Console client for the graph's cross-device days; the report has another for its export.
-  const con = consoleLib.new(ctx);
-  const usageChanged = ctx.CreateSignal();
-  const USAGE_TTL = 60_000;
-  const usage = {
-    range: "week",
-    data: undefined,
-    at: 0,
-    loading: false,
-    failed: false,
-    gen: 0,
-  };
-
-  // Returns [from, to].
-  function usageBounds(range) {
-    const now = system.Now();
-    if (range === "today") {
-      // The local day so far, as Desktop's rangeBounds (midnight in the user's zone).
-      const offset = system.UtcOffset(now) * 1000;
-      return [now - ((((now + offset) % 86_400_000) + 86_400_000) % 86_400_000), now];
-    }
-    return [now - (range === "month" ? 30 : 7) * 86_400_000, now];
-  }
-
-  function usageReload() {
-    const [from, to] = usageBounds(usage.range);
-    usage.gen += 1;
-    const gen = usage.gen;
-    usage.loading = true;
-    task.spawn(async () => {
-      const res = await server.RequestAsync("GET", `/api/experimental/session/stats?from=${Math.floor(from)}&to=${Math.floor(to)}&tools=detail`);
-      if (disposed || gen !== usage.gen) {
-        return;
-      }
-      usage.loading = false;
-      usage.at = system.Now();
-      if (res.ok && isTable(res.json) && isTable(res.json.data)) {
-        usage.data = res.json.data;
-        usage.failed = false;
-      } else {
-        usage.failed = true;
-      }
-      usageChanged.Fire();
-    });
-  }
-
-  function usageWant() {
-    if ((usage.data === undefined || system.Now() - usage.at > USAGE_TTL) && !usage.loading) {
-      usageReload();
-    }
-  }
-
-  function usagePick(range) {
-    if (usage.range === range) {
-      return;
-    }
-    usage.range = range;
-    usage.data = undefined;
-    usage.at = 0;
-    usage.failed = false;
-    usageChanged.Fire();
-  }
-
-  // The year behind the panel's contribution graph (panel.tsx): 52 full weeks back, Sunday first, in UTC.
-  const i18n = ctx.GetService("I18n");
-  const year = { data: undefined, activity: undefined, at: 0, loading: false, gen: 0 };
-  const YEAR_TTL = 300_000;
-
-  function utcToday() {
-    const t = new Date(Math.floor(system.Now() / 1000) * 1000);
-    return model.daysFromCivil(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
-  }
-
-  // Returns [from, to].
-  function heatBounds() {
-    const now = system.Now();
-    const today = utcToday();
-    // 1970-01-01 was a Thursday: this lands on the Sunday of this week, then 51 weeks back.
-    const sunday = today - ((((today + 4) % 7) + 7) % 7);
-    return [(sunday - 51 * 7) * 86_400_000, now];
-  }
-
-  function dayKey(index) {
-    return utcDate(index * 86_400_000);
-  }
-
-  function dayMs(date) {
-    const m = /^(\d+)-(\d+)-(\d+)$/.exec(date);
-    if (!m) {
-      return 0;
-    }
-    return model.daysFromCivil(Number(m[1]), Number(m[2]), Number(m[3])) * 86_400_000;
-  }
-
-  function monthLabel(date) {
-    // "Nov 3" or "3 nov": the alphabetic run is the month's name in the interface language.
-    const words = i18n.Date(dayMs(date) + 43_200_000, "monthDay");
-    const m = /[A-Za-z]+/.exec(String(words));
-    return m ? m[0] : MONTH_ABBR[new Date(Math.floor(dayMs(date) / 1000) * 1000).getUTCMonth()];
-  }
-
-  function yearReload() {
-    const [from, to] = heatBounds();
-    year.gen += 1;
-    const gen = year.gen;
-    year.loading = true;
-    task.spawn(async () => {
-      const res = await server.RequestAsync(
-        "GET",
-        `/api/experimental/session/stats?from=${Math.floor(from)}&to=${Math.floor(to)}&tools=none&timezone=UTC`,
-      );
-      if (disposed || gen !== year.gen) {
-        return;
-      }
-      year.loading = false;
-      year.at = system.Now();
-      if (res.ok && isTable(res.json) && isTable(res.json.data)) {
-        year.data = res.json.data;
-      }
-      const activity = year.data && isTable(year.data.activity) ? vals(year.data.activity) : [];
-      // Console covers every device; merge its 90-day export by the larger count per UTC day, as
-      // panel.tsx's mergeActivityDays does.
-      if (con.connected()) {
-        const exported = await con.export("90d");
-        if (exported.ok && typeof exported.csv === "string") {
-          const merged = {};
-          for (const day of activity) {
-            if (typeof day.date === "string") {
-              merged[day.date] = day.steps ?? 0;
-            }
-          }
-          const remote = {};
-          for (const row of consoleLib.parse(exported.csv)) {
-            if (row.day !== "") {
-              remote[row.day] = (remote[row.day] ?? 0) + row.requests;
-            }
-          }
-          for (const [day, steps] of Object.entries(remote)) {
-            merged[day] = Math.max(merged[day] ?? 0, steps);
-          }
-          const list = [];
-          for (const [day, steps] of Object.entries(merged)) {
-            list.push({ date: day, steps: steps });
-          }
-          year.activity = list;
-        }
-      }
-      usageChanged.Fire();
-    });
-  }
-
-  function yearWant() {
-    if ((year.data === undefined || system.Now() - year.at > YEAR_TTL) && !year.loading) {
-      yearReload();
-    }
-  }
-
-  // Model names come from the server's model list, a cached read safe in a render (report.js's catalog).
   function usageModelName(providerID, id) {
     const dir = routedDir();
     const q = dir ? "?location%5Bdirectory%5D=" + server.EncodeUri(dir) : "";
@@ -800,202 +640,6 @@ module.exports = plugin.defineWindow((ctx) => {
       kids.push(ui.text(hint, { size: 10, color: "text-weaker" }));
     }
     return ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, kids);
-  }
-
-  // The contribution graph: weeks of seven UTC days, the busiest day spread over four green levels.
-  // HEAT[level] for level 0..4.
-  const HEAT = [
-    ["surface-3", 1.0],
-    ["status-success", 0.28],
-    ["status-success", 0.52],
-    ["status-success", 0.76],
-    ["status-success", 1.0],
-  ];
-
-  // The days to draw: the merged console list, or a stats document's activity.
-  function heatWeeks(activity) {
-    const counts = {};
-    for (const day of activity) {
-      if (typeof day.date === "string") {
-        counts[day.date] = day.steps ?? 0;
-      }
-    }
-    const [from] = heatBounds();
-    const fromDay = Math.floor(from / 86_400_000);
-    // Runs to the Saturday that closes this week, so the last column is as tall as the rest: days
-    // still to come draw as empty squares rather than a ragged edge.
-    let endDay = utcToday();
-    endDay += 6 - ((((endDay + 4) % 7) + 7) % 7);
-    const days = [];
-    let peak = 1;
-    for (let index = fromDay; index <= endDay; index++) {
-      const steps = counts[dayKey(index)] ?? 0;
-      peak = Math.max(peak, steps);
-      days.push({ date: dayKey(index), steps: steps });
-    }
-    const weeks = [];
-    let at = 0;
-    while (at < days.length) {
-      const cells = [];
-      for (let k = 1; k <= 7; k++) {
-        const day = days[at];
-        if (day) {
-          const level = day.steps === 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((day.steps / peak) * 4)));
-          cells.push({ date: day.date, steps: day.steps, level: level });
-          at += 1;
-        } else {
-          cells.push({ outside: true });
-        }
-      }
-      weeks.push({ days: cells });
-    }
-    // A month's name on the first column that starts it, three columns clear of the last one.
-    // `index` is the 1-based column number, as in the Luau.
-    let lastMonth = "";
-    let lastLabel = -3;
-    for (const [i0, week] of weeks.entries()) {
-      const index = i0 + 1;
-      let firstDay = undefined;
-      for (const cell of week.days) {
-        if (!cell.outside && cell.date) {
-          firstDay = cell;
-          break;
-        }
-      }
-      if (firstDay) {
-        const name = monthLabel(firstDay.date);
-        const dayOfMonth = Number(firstDay.date.slice(8, 10)) || 0;
-        if (index === 1 || (dayOfMonth <= 7 && name !== lastMonth && index - lastLabel >= 3)) {
-          week.month = name;
-          lastMonth = name;
-          lastLabel = index;
-        }
-      }
-    }
-    return weeks;
-  }
-
-  function usageHeatmap(view, width) {
-    yearWant();
-    const activity = year.activity ?? (year.data && isTable(year.data.activity) ? vals(year.data.activity) : []);
-    const weeks = heatWeeks(activity);
-    if (weeks.length === 0) {
-      return undefined;
-    }
-    let total = 0;
-    let first = undefined;
-    for (const week of weeks) {
-      for (const cell of week.days) {
-        total += cell.steps ?? 0;
-        if (first === undefined && !cell.outside && (cell.steps ?? 0) > 0) {
-          first = cell.date;
-        }
-      }
-    }
-    const cols = weeks.length;
-    const panel = Math.max(width ?? 420, 300);
-    const gap = panel >= 460 ? 2 : 1;
-    const cellW = (panel - 32 - 22 - (cols - 1) * gap) / cols;
-    const cellH = Math.max(4, Math.min(9, Math.floor(cellW + 0.5)));
-    // Month names pinned over the column each one starts.
-    const months = [];
-    for (const [i0, week] of weeks.entries()) {
-      const index = i0 + 1;
-      if (week.month) {
-        months.push(
-          ui.text(week.month, {
-            key: "m" + index,
-            size: 9,
-            color: "text-weaker",
-            noWrap: true,
-            pin: { left: 22 + (index - 1) * (cellW + gap), top: 0 },
-          }),
-        );
-      }
-    }
-    const columns = [];
-    for (const [i0, week] of weeks.entries()) {
-      const index = i0 + 1;
-      const cells = [];
-      for (const [d0, cell] of week.days.entries()) {
-        const dayIndex = d0 + 1;
-        const entry = HEAT[cell.level ?? 0];
-        const fill = entry[0];
-        const alpha = entry[1];
-        cells.push(
-          ui.box({
-            key: String(index * 10 + dayIndex),
-            w: "full",
-            h: cellH,
-            radius: 2,
-            fill: fill,
-            opacity: cell.outside ? 0 : alpha,
-            help:
-              cell.outside || !cell.date
-                ? undefined
-                : f.t("activity.steps", { date: i18n.Date(dayMs(cell.date) + 43_200_000, "monthDay"), count: cell.steps ?? 0 }),
-          }),
-        );
-      }
-      columns.push(ui.col({ key: "w" + index, gap: gap, grow: 1, minW: 0 }, cells));
-    }
-    const dayNames = { 2: "activity.mon", 4: "activity.wed", 6: "activity.fri" };
-    const dayLabels = [];
-    for (let index = 1; index <= 7; index++) {
-      const kids = [];
-      if (dayNames[index]) {
-        kids.push(ui.text(f.t(dayNames[index]), { size: 9, color: "text-weaker", noWrap: true }));
-      }
-      dayLabels.push(ui.box({ key: "d" + index, h: cellH, justify: "center" }, kids));
-    }
-    const legend = [ui.text(f.t("activity.less"), { size: 10, color: "text-weak" })];
-    for (let level = 0; level <= 4; level++) {
-      const entry = HEAT[level];
-      legend.push(ui.box({ key: "l" + level, w: 9, h: 9, radius: 2, fill: entry[0], opacity: entry[1] }));
-    }
-    legend.push(ui.text(f.t("activity.more"), { size: 10, color: "text-weak" }));
-    const connected = con.connected();
-    let sourceText = f.t(connected ? "activity.sourceBoth" : "activity.sourceLocal");
-    if (first !== undefined) {
-      sourceText += " · " + f.t("activity.from", { date: i18n.Date(dayMs(first) + 43_200_000, "monthDayYear") });
-    }
-    let sourceNode;
-    if (connected) {
-      sourceNode = ui.text(sourceText, { size: 10, color: "text-weaker", grow: 1, shrink: true });
-    } else {
-      sourceNode = ui.box(
-        {
-          key: "gu-heat-connect",
-          role: "button",
-          label: f.t("activity.connectConsole"),
-          radius: 4,
-          px: 3,
-          py: 1,
-          hover: "surface-hover",
-          onPress: () => {
-            layout.OpenSettings("report");
-          },
-        },
-        [ui.text(f.t("activity.connectConsole"), { size: 10, color: "text-weak" })],
-      );
-    }
-    return ui.col({ w: "full", gap: 6 }, [
-      ui.row({ w: "full", gap: 8, align: "center" }, [
-        ui.text(f.t("section.activity"), { size: 11, weight: "semibold", color: "text-weak" }),
-        ui.text(f.t("activity.total", { count: total }), { size: 10, color: "text-weaker" }),
-      ]),
-      ui.box({ w: "full", h: 12 }, months),
-      // The day names ride in the grid's 22 pt start padding, so the squares take the full width.
-      ui.box({ w: "full" }, [
-        ui.col({ w: 18, gap: gap, pin: { left: 0, top: 0 } }, dayLabels),
-        ui.row({ w: "full", gap: gap, pl: 22 }, columns),
-      ]),
-      ui.row({ w: "full", gap: 8, align: "center", wrap: true, pt: 2 }, [
-        sourceNode,
-        ui.box({ grow: 1 }),
-        ui.row({ gap: 3, align: "center" }, legend),
-      ]),
-    ]);
   }
 
   function usageTokens(data) {
@@ -1065,11 +709,13 @@ module.exports = plugin.defineWindow((ctx) => {
     const order = [];
     for (const entry of vals(data.models)) {
       const id = entry.model.id;
-      let group = groups[id];
+      // 同一个模型 id 可能来自不同提供商，按 提供商 + 模型 分组，避免被合并成一行
+      const key = (entry.model.providerID ?? "") + "\n" + id;
+      let group = groups[key];
       if (!group) {
-        group = { id: id, providerID: entry.model.providerID, steps: 0, fresh: 0, cache: 0, tokens: 0, name: undefined };
-        groups[id] = group;
-        order.push(id);
+        group = { key: key, id: id, providerID: entry.model.providerID, steps: 0, fresh: 0, cache: 0, tokens: 0, name: undefined };
+        groups[key] = group;
+        order.push(key);
       }
       const t = entry.tokens ?? {};
       const cache = t.cache ?? {};
@@ -1096,13 +742,13 @@ module.exports = plugin.defineWindow((ctx) => {
     });
     const peak = Math.max(1, groups[order[0]].tokens);
     const rows = [];
-    for (const id of order) {
-      const group = groups[id];
-      const name = group.name ?? usageModelName(group.providerID, id);
+    for (const key of order) {
+      const group = groups[key];
+      const name = group.name ?? usageModelName(group.providerID, group.id);
       rows.push(
         ui.col(
           {
-            key: id,
+            key: key,
             gap: 3,
             help: f.t("model.breakdown", { fresh: f.compact(group.fresh), cache: f.compact(group.cache) }),
           },
@@ -1112,7 +758,7 @@ module.exports = plugin.defineWindow((ctx) => {
               ui.text(f.compact(group.tokens), { size: 11, color: "text-strong", tabular: true }),
             ]),
             ui.progressBar({
-              key: "gu-model-bar-" + id,
+              key: "gu-model-bar-" + key,
               w: "full",
               value: (group.tokens / peak) * 100,
               max: 100,
@@ -1134,127 +780,29 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function usageTools(data) {
-    const tools = data.tools;
-    if (!isTable(tools) || tools.mode === "none") {
-      return undefined;
-    }
-    const totals = tools.totals ?? {};
-    const calls = totals.calls ?? 0;
-    if (calls === 0) {
-      return undefined;
-    }
-    const rate = calls > 0 ? ((totals.succeeded ?? 0) / calls) * 100 : 100;
-    const rows = [];
-    if (tools.mode === "detail" && isTable(tools.usage)) {
-      const list = [...vals(tools.usage)];
-      list.sort((a, b) => {
-        const ca = a.calls ?? 0;
-        const cb = b.calls ?? 0;
-        return ca > cb ? -1 : cb > ca ? 1 : 0;
-      });
-      for (const [i0, entry] of list.entries()) {
-        if (i0 + 1 > 4) {
-          break;
-        }
-        rows.push(
-          ui.row({ key: entry.name, gap: 8, align: "center" }, [
-            ui.text(entry.name, { size: 12, color: "text-base", mono: true, grow: 1, shrink: true, truncate: true }),
-            ui.text(f.whole(entry.calls ?? 0), { size: 11, color: "text-weak", tabular: true }),
-            ui.text((entry.failed ?? 0) > 0 ? f.t("tools.failed", { count: entry.failed }) : "", {
-              size: 10,
-              color: "status-danger",
-            }),
-          ]),
-        );
-      }
-    }
-    const children = [
-      ui.text(f.t("section.tools"), { size: 11, weight: "semibold", color: "text-weak" }),
-      ui.text(f.t("tools.calls", { calls: f.whole(calls), rate: f.decimal(rate, 1) }), { size: 11, color: "text-weaker" }),
-    ];
-    for (const row of rows) {
-      children.push(row);
-    }
-    return ui.col({ w: "full", gap: 6 }, children);
-  }
-
-  function renderUsage(view, width) {
-    const _ = usageChanged.Version() + clock.Version();
-    usageWant();
-    const ranges = ["today", "week", "month"];
-    const tabs = [];
-    for (const range of ranges) {
-      tabs.push(
-        ui.button({
-          key: "gu-usage-" + range,
-          text: f.t("range." + range),
-          variant: usage.range === range ? "neutral" : "ghost",
-          size: "small",
-          pressed: usage.range === range,
-          onPress: () => {
-            usagePick(range);
-          },
-        }),
-      );
-    }
-    const head = ui.row({ w: "full", gap: 8, align: "center" }, [
-      ui.text(f.t("section.usage"), { size: 12, weight: "semibold", color: "text-weak", grow: 1 }),
-      ui.row({ gap: 2 }, tabs),
-    ]);
-    const data = usage.data;
-    if (data === undefined) {
-      return ui.col({ gap: 8 }, [
-        head,
-        ui.text(usage.failed ? f.t("stats.error") : f.t("usage.loading"), { size: 12, color: "text-weak" }),
-      ]);
-    }
-    // The year graph stands on its own: an empty range still shows it, as panel.tsx does.
-    const heat = usageHeatmap(view, width);
-    if ((data.steps ?? 0) === 0 && (data.prompts ?? 0) === 0 && heat === undefined) {
-      return ui.col({ gap: 8 }, [head, ui.text(f.t("stats.empty"), { size: 12, color: "text-weak" })]);
-    }
-    const t = data.tokens ?? {};
+  // 本会话的用量与统计：Token 构成、模型分布、费用和耗时；全局用量在设置页的用量报告里
+  function sessionUsageContent(stats, turnTps) {
+    const t = stats.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
     const fresh = (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0);
-    const subagents = data.subagents ?? 0;
     const tiles = ui.col({ gap: 10 }, [
       ui.row({ gap: 10 }, [
-        usageTile(f.t("stat.prompts"), f.whole(data.prompts ?? 0)),
-        usageTile(f.t("stat.steps"), f.whole(data.steps ?? 0)),
+        usageTile(f.t("stat.turns"), f.whole(stats.turns ?? 0)),
+        usageTile(f.t("stat.steps"), f.whole(stats.steps ?? 0)),
       ]),
       ui.row({ gap: 10 }, [
         usageTile(f.t("stat.tokens"), f.compact(fresh)),
-        usageTile(
-          f.t("stat.sessions"),
-          f.whole(data.sessions ?? 0),
-          subagents > 0 ? f.t("stat.subagents", { count: subagents }) : undefined,
-        ),
+        usageTile(f.t("stat.cost"), f.money(stats.cost ?? 0)),
       ]),
     ]);
-    const children = [head, tiles];
-    if (usage.range !== "today") {
-      let note = f.t("stat.days", { count: data.activeDays ?? 0 });
-      if ((data.streak ?? 0) > 1) {
-        note += " · " + f.t("stat.streak", { count: data.streak });
-      }
-      children.push(ui.text(note, { size: 11, color: "text-weaker" }));
-    }
-    if (heat) {
-      children.push(heat);
-    }
-    children.push(usageTokens(data));
-    const models = usageModels(data);
+    const children = [tiles, usageTokens({ tokens: t })];
+    const models = usageModels({ models: stats.models ?? [] });
     if (models) {
       children.push(models);
     }
-    const tools = usageTools(data);
-    if (tools) {
-      children.push(tools);
-    }
+    children.push(statsContent(stats, turnTps, false, true));
     return ui.col({ w: "full", gap: 14 }, children);
   }
 
-  // -------------------------------------------------------------------------------------------------------------
   // The "Go usage" side panel (Desktop's UsagePanel): the Go windows with their pace, this session's statistics,
   // and the way to the report. A tab in the session's side region, opened with Ctrl+Alt+U as before.
 
@@ -1311,18 +859,15 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.divider(),
       panelSection(f.t("section.limits"), report.limitsView(entry, now, true)),
     ];
-    children.push(ui.divider());
-    children.push(renderUsage(view, props.width));
     if (props.sessionId) {
-      // The statistics go in bare: the section's own heading is the card here, and a frame around them
-      // only squeezed the rows until the values fell off the panel.
+      // 本会话统计：放在限额下面，不再重复设置页里已有的全局用量
       const [sessionStats, turnTps] = statsFor(props.sessionId);
       const _ = statsStore.changed.Version();
       children.push(ui.divider());
       children.push(
         panelSection(
           f.t("section.session"),
-          sessionStats ? statsContent(sessionStats, turnTps, false) : ui.shimmer(f.t("stats.title"), ROW_LABEL),
+          sessionStats ? sessionUsageContent(sessionStats, turnTps) : ui.shimmer(f.t("stats.title"), ROW_LABEL),
         ),
       );
     }

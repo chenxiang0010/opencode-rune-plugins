@@ -807,6 +807,24 @@ module.exports = plugin.defineWindow(function (ctx) {
     touch();
   }
 
+  // 某个 MCP 是否被禁用（options.json 的 disabled_mcps 数组，名字大小写不敏感）
+  function isMcpDisabled(name) {
+    const list = state.omo.options.disabled_mcps;
+    return Array.isArray(list) && list.some(function (x) { return String(x).toLowerCase() === name; });
+  }
+
+  // 开/关某个 MCP：写进 options.json 的 disabled_mcps，保存时随选项一起写回
+  function setMcpEnabled(name, enabled) {
+    const cur = Array.isArray(state.omo.options.disabled_mcps) ? state.omo.options.disabled_mcps.slice() : [];
+    const rest = cur.filter(function (x) { return String(x).toLowerCase() !== name; });
+    if (!enabled) rest.push(name);
+    if (rest.length > 0) state.omo.options.disabled_mcps = rest;
+    else delete state.omo.options.disabled_mcps;
+    state.omo.dirty = omoOptionsKey(state.omo.options) !== state.omo.original;
+    recomputeDirty();
+    touch();
+  }
+
   // 读取某个 category 当前映射到的 agent（空串表示用内置默认）
   function categoryAgentValue(cat) {
     const cats = state.omo.options.categories;
@@ -1376,6 +1394,20 @@ module.exports = plugin.defineWindow(function (ctx) {
           checked: o.options.builtin_agents && !state.disabled.build && !state.disabled.plan,
           disabled: busy,
           onChange: function (event) { setOmoOption("builtin_agents", event.checked === true); },
+        })
+      ),
+      ui.settingsRow(
+        {
+          key: "omo-lsp-row",
+          id: "omo-lsp",
+          title: t("omo.lsp"),
+          description: t("omo.lspDesc"),
+        },
+        ui.switch({
+          key: "omo-lsp-switch",
+          checked: !isMcpDisabled("lsp"),
+          disabled: busy,
+          onChange: function (event) { setMcpEnabled("lsp", event.checked === true); },
         })
       ),
     ]));

@@ -90,6 +90,7 @@
   "range.month": "30 天",
   "stat.prompts": "提示词",
   "stat.steps": "步数",
+  "stat.turns": "轮次",
   "stat.tokens": "Token",
   "stat.sessions": "会话",
   "stat.subagents.one": "+{{count}} 个 subagent",

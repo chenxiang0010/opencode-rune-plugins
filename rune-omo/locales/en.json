@@ -92,5 +92,7 @@
   "omo.presetMinimal": "Minimal (4)",
   "omo.categoriesTitle": "Category mapping",
   "omo.categoryDesc": "Route this legacy category to an agent",
-  "omo.categoryDefault": "Built-in default"
+  "omo.categoryDefault": "Built-in default",
+  "omo.lsp": "LSP code tools (MCP)",
+  "omo.lspDesc": "Lets the model run LSP diagnostics, go-to-definition, references, symbols, rename and formatting. Runs inside the server process and shares one LSP manager across sessions, so it starts no extra MCP process per session; turn it off if you do not need it."
 }

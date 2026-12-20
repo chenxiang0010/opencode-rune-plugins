@@ -90,6 +90,7 @@
   "range.month": "30 days",
   "stat.prompts": "Prompts",
   "stat.steps": "Steps",
+  "stat.turns": "Turns",
   "stat.tokens": "Tokens",
   "stat.sessions": "Sessions",
   "stat.subagents.one": "+{{count}} subagent",

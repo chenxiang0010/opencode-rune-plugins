@@ -47,19 +47,20 @@ The old tool name: starts a child session for a named agent (`agent` / `subagent
 `category`), sends the prompt, or continues an existing child with `task_id`. The child's
 last reply comes back as a `<background-result>` message.
 
-### 3. LSP MCP server
+### 3. LSP tools
 
 `vendor/lsp/` holds the TypeScript source of `oh-my-openagent`'s `packages/lsp-tools-mcp`
 plus its two workspace dependencies (`@oh-my-opencode/lsp-core` and
 `@oh-my-opencode/mcp-stdio-core`), laid out as a `node_modules` tree so the upstream bare
-imports resolve without a build step. The plugin registers it as the local MCP server `lsp`,
-started with `bun <entry> mcp`, which exposes:
+imports resolve without a build step. Instead of registering an MCP server (which OpenCode
+spawns once per session), the plugin registers the tools directly as native server tools and
+runs them in-process through the shared LSP manager:
 
 `lsp_diagnostics`, `lsp_goto_definition`, `lsp_find_references`, `lsp_symbols`,
 `lsp_prepare_rename`, `lsp_rename`, `lsp_status`, `lsp_format`, `lsp_install_decision`.
 
-It is started with `bun`, so Bun must be on `PATH`. A config entry with the same name wins;
-the plugin only sets `lsp` when the config does not already define it.
+No `bun` process is spawned per session; the language servers themselves are started on demand
+by the shared manager. Set `disabled_mcps: ["lsp"]` to skip registering these tools.
 
 ### 4. `ulw-plan` and `ulw-execute`
 
@@ -105,7 +106,7 @@ Additional options in `options.json`:
 - `default_concurrency`: max active background children per parent session (default 4).
 - `autoinvoke_skills`: set to `false` to turn off automatic skill invocation.
 - `agent_skills` / `agent_mcps`: per-agent allow-list directives appended to the agent prompt.
-- `disabled_mcps`: array of MCP server names to skip (for example `["lsp"]`).
+- `disabled_mcps`: array of tool groups to skip; `["lsp"]` turns off the native LSP tools.
 
 Built-in-only mode: with `agents: false` (and `builtin_agents` left on), no OMO bundled agent is
 registered, but tools, skills, commands, hooks and MCP still work. Category mappings and explicit
@@ -281,7 +282,6 @@ bun run typecheck
   there is no separate `bg_...` task ID.
 - Boulder injection is read-only and per-request. The plugin does not resume or continue sessions
   by itself; the active plan is what tells the agent where to continue.
-- The vendored LSP server needs `bun` on `PATH`; without it the `lsp` server fails to start.
 - Agent registration overrides agents with the same id, including the built-in `explore`. Set
   `options.agents: false` (all) or `options.disabled_agents: [...]` (some) if a project wants its
   own definitions.

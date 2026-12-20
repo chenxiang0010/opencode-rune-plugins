@@ -29,7 +29,7 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 **设置 → OMO**，或 Ctrl+K 输入「OMO 设置」。
 
 - 顶部是 OMO 插件安装区：选一台服务器，点「安装到服务器」会把插件目录里的 `.server/` 复制到这台服务器的 `~/.config/opencode/plugins/rune-omo/`，并清掉 `opencode.jsonc` 里旧的 git omo-compat 条目；点「卸载」删掉这个目录。OpenCode v2 会自动扫描 `plugins/` 目录加载，无需再往 `plugins` 配置数组里写条目。本机走 PowerShell，WSL 走 `wsl.exe`，远程服务器只读。
-- 装好后可以改 OMO 选项：`agents`（全部 11 个自带 agent）、`builtin_agents`（保留自带 build/plan）和逐个 agent 开关；支持「完整（11）/ 日常（7）/ 极简（4）」三组预设一键切换；还有 9 个旧版 category 到 agent 的映射下拉。选项写在服务器插件目录下的 `options.json`，保存后自动重载配置。
+- 装好后可以改 OMO 选项：`agents`（全部 11 个自带 agent）、`builtin_agents`（保留自带 build/plan）、LSP 代码工具（给模型提供诊断、跳转定义、查找引用、符号、重命名和格式化；在服务进程内共享 LSP 管理器，不再每个会话各起一个 MCP 进程，不用可以关掉）和逐个 agent 开关；支持「完整（11）/ 日常（7）/ 极简（4）」三组预设一键切换；还有 9 个旧版 category 到 agent 的映射下拉。选项写在服务器插件目录下的 `options.json`，保存后自动重载配置。
 - OMO 的 11 个 agent 直接在「OMO agent」那组里改：每行有模型按钮、思考档位下拉（兼容读取 `reasoning` / `reasoningEffort`）和启用开关。
 - 下面的「Built In Agent」组列出 OpenCode 默认 agent（General、Build、Compaction、Plan、Summary、Title，未装 OMO 时还有 Explore），渲染方式和 OMO 行一样，每行也有模型、档位和启用开关；关闭会写 `agents.<id>.disabled: true`。改动写回 `opencode.jsonc`，保存后自动重载配置。
 - 每个服务器的数据会缓存，切回同一台服务器时直接使用缓存；快速连续切换时旧请求的返回会被丢弃。
@@ -71,7 +71,7 @@ Home 视图上方多一行，粘 git 地址就能克隆。也可以 Ctrl+K 输�
 
 ## rune-go-usage
 
-在会话标题栏显示会话统计和 Go 额度标签；设置页有带图表的用量报表，支持导出 Console 数据。
+在会话标题栏显示会话统计和 Go 额度标签；会话侧边的「Go 用量」面板显示 Go 限额和当前会话的用量（轮次、步数、Token 构成、费用、模型分布、耗时和 TPS）；全局用量（今天/7 天/30 天、热力图、工具等）在设置页的用量报表里，支持导出 Console 数据。
 
 ## rune-taskgraph
 

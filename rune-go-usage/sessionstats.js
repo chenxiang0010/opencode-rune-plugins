@@ -10,7 +10,7 @@
 //   arrived in one burst (see decodeWindow), which count from the request's start instead.
 
 const PAGE = 200;
-const MAX_PAGES = 50;
+const MAX_PAGES = 200;
 const TAIL = 30;
 const MAX_SESSIONS = 50;
 // Some providers (local servers, proxies) hold a short answer back and send it in one chunk, so its tokens land a
@@ -61,10 +61,22 @@ M.compact = function compact(raw) {
       }
     }
   }
-  let tokens = 0;
-  if (isTable(raw.tokens)) {
-    tokens = (num(raw.tokens.output) ?? 0) + (num(raw.tokens.reasoning) ?? 0);
-  }
+  // 完整用量：输入、输出、推理和缓存读写（速度计算仍只用输出+推理）
+  const rawTokens = isTable(raw.tokens) ? raw.tokens : {};
+  const cache = isTable(rawTokens.cache) ? rawTokens.cache : {};
+  const usage = {
+    input: num(rawTokens.input) ?? 0,
+    output: num(rawTokens.output) ?? 0,
+    reasoning: num(rawTokens.reasoning) ?? 0,
+    cache: { read: num(cache.read) ?? 0, write: num(cache.write) ?? 0 },
+  };
+  const tokens = usage.output + usage.reasoning;
+  // 模型标识：服务端消息里是 model: { id, providerID, name? }
+  const rawModel = isTable(raw.model) ? raw.model : {};
+  const modelID = typeof rawModel.id === "string" ? rawModel.id : (typeof raw.modelID === "string" ? raw.modelID : "");
+  const providerID = typeof rawModel.providerID === "string" ? rawModel.providerID : (typeof raw.providerID === "string" ? raw.providerID : "");
+  const modelName = typeof rawModel.name === "string" ? rawModel.name : undefined;
+  const model = modelID ? { id: modelID, providerID: providerID, ...(modelName ? { name: modelName } : {}) } : undefined;
   return {
     id: raw.id,
     type: String(raw.type ?? "nil"),
@@ -74,6 +86,9 @@ M.compact = function compact(raw) {
     completed: num(time.completed),
     tokens: tokens,
     toolMs: toolMs,
+    usage: usage,
+    cost: num(raw.cost) ?? 0,
+    model: model,
   };
 };
 
@@ -95,7 +110,13 @@ M.derive = function derive(messages) {
   const turns = {};
   let turnCount = 0;
   let turn = 0;
-  const s = { turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0 };
+  const s = {
+    turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    cost: 0,
+    models: [],
+  };
+  const modelMap = {};
   for (const m of messages) {
     if (m.type === "user") {
       turn += 1;
@@ -118,6 +139,35 @@ M.derive = function derive(messages) {
         s.decodeTokens += m.tokens;
       }
       s.toolMs += m.toolMs;
+      // 累加本会话的 Token、费用和按模型分组的用量
+      const u = m.usage ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      s.tokens.input += u.input;
+      s.tokens.output += u.output;
+      s.tokens.reasoning += u.reasoning;
+      s.tokens.cache.read += u.cache.read;
+      s.tokens.cache.write += u.cache.write;
+      s.cost += m.cost ?? 0;
+      if (m.model && m.model.id) {
+        const key = m.model.providerID + "\n" + m.model.id;
+        let entry = modelMap[key];
+        if (!entry) {
+          entry = {
+            model: m.model,
+            steps: 0,
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          };
+          modelMap[key] = entry;
+          s.models.push(entry);
+        }
+        entry.steps += 1;
+        entry.cost += m.cost ?? 0;
+        entry.tokens.input += u.input;
+        entry.tokens.output += u.output;
+        entry.tokens.reasoning += u.reasoning;
+        entry.tokens.cache.read += u.cache.read;
+        entry.tokens.cache.write += u.cache.write;
+      }
     }
   }
   s.turns = turnCount;
@@ -268,7 +318,7 @@ M.newStore = function newStore(ctx) {
         for (let page = 1; page <= MAX_PAGES; page++) {
           const path =
             cursor !== undefined
-              ? base(sessionId) + "?cursor=" + server.EncodeUri(cursor)
+              ? base(sessionId) + "?limit=" + PAGE + "&cursor=" + server.EncodeUri(cursor)
               : base(sessionId) + "?order=asc&limit=" + PAGE;
           const res = await server.RequestAsync("GET", path);
           if (disposed || !res.ok || !isTable(res.json)) {
