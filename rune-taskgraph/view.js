@@ -12,7 +12,7 @@ const USE_HOST_CAMERA = false;
 const ZOOM_MIN = 0.4;
 const ZOOM_MAX = 2;
 const HEADER_H = 82;
-const RASTER_MAX = 3000;
+const RASTER_MAX = 1024;
 
 const CARD_W = Graph.CARD_W;
 
