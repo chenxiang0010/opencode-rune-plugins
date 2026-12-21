@@ -13,6 +13,9 @@ const omo = require("./omo");
 
 const PAGE_ID = "agent-models";
 const PLUGIN_ID = "rune-omo";
+// 刚启动的服务器（尤其 WSL）读 /api/agent 和 /api/model 可能先返回 200 空列表，
+// 过一会儿才有数据。拿到空列表时按这些间隔（秒）自动重读，避免把空结果当成最终状态。
+const EMPTY_RETRY_DELAYS = [0.4, 0.8, 1.5, 3];
 // 选「跟随会话」时写进配置的值（删掉 model 键）
 const INHERIT = null;
 // omo-compat 自带的 11 个 agent（id + 模式），设置页用来画逐个开关
@@ -285,6 +288,29 @@ module.exports = plugin.defineWindow(function (ctx) {
     return { ok: true, models: out };
   }
 
+  // 同时读 agent 和模型列表；任一列表为空（服务端刚启动）就按间隔重读。
+  // stale() 为 true（切了服务器或又发起了新读取）时立刻停下，避免旧请求拖慢或覆盖新服务器。
+  async function fetchServerLists(serverKey, stale) {
+    async function readBoth() {
+      const [agentsRes, modelsRes] = await Promise.all([
+        fetchAgents(serverKey),
+        fetchModels(serverKey),
+      ]);
+      return { agentsRes, modelsRes };
+    }
+    let result = await readBoth();
+    for (let i = 0; i < EMPTY_RETRY_DELAYS.length; i++) {
+      if (stale()) return result;
+      const ok = result.agentsRes.ok && result.modelsRes.ok;
+      const empty = result.agentsRes.agents.length === 0 || result.modelsRes.models.length === 0;
+      if (!ok || !empty) return result;
+      await task.wait(EMPTY_RETRY_DELAYS[i]);
+      if (stale()) return result;
+      result = await readBoth();
+    }
+    return result;
+  }
+
   // 从 /api/config 拿「服务端解析好的配置」。
   // 它比我们自己读文件可靠：不需要 CLI 路径、不需要文件系统权限。
   // 注意 /api/config 返回的是顶层数组，不是 { data: [...] }。
@@ -519,8 +545,9 @@ module.exports = plugin.defineWindow(function (ctx) {
     // 这次读取是否已经过期（切到了别的服务器，或又发起了新的读取）
     function stale() { return seq !== loadSeq || state.current !== envKey; }
 
-    // 同一台服务器已经读过就直接用缓存，不再打接口和 PowerShell
-    if (!force && envCache[envKey]) {
+    // 同一台服务器已经读过就直接用缓存，不再打接口和 PowerShell；
+    // 模型列表为空的缓存是服务端没准备好时留下的，不复用，重新读
+    if (!force && envCache[envKey] && envCache[envKey].models.length > 0) {
       applySnapshot(envCache[envKey]);
       return;
     }
@@ -540,11 +567,8 @@ module.exports = plugin.defineWindow(function (ctx) {
     state.omo.dirty = false;
     setMessage(t("msg.loading"));
 
-    // agent 和模型都从这台服务器的 API 拿
-    const [agentsRes, modelsRes] = await Promise.all([
-      fetchAgents(env.serverKey),
-      fetchModels(env.serverKey),
-    ]);
+    // agent 和模型都从这台服务器的 API 拿；服务端刚启动时先返回空列表，会自动重读几次
+    const { agentsRes, modelsRes } = await fetchServerLists(env.serverKey, stale);
     if (stale()) return;
 
     if (!agentsRes.ok) {
@@ -681,7 +705,10 @@ module.exports = plugin.defineWindow(function (ctx) {
     state.loading = false;
     state.omo.busy = false;
     state.dirty = false;
-    envCache[envKey] = snapshotEnv();
+    // 模型或 agent 列表仍是空的（服务端还没准备好）就先不缓存，下次切回会重新读
+    if (modelsRes.models.length > 0 && agents.length > 0) {
+      envCache[envKey] = snapshotEnv();
+    }
     setMessage(t("msg.loaded", { agents: agents.length, models: modelsRes.models.length }));
   }
 
@@ -1114,8 +1141,21 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 跟设置里的「模型」页同一套交互，模型多的时候也能搜。
   async function openModelPicker(agentId) {
     if (state.models.length === 0) {
-      toast.Show({ title: t("toast.noModels"), description: t("toast.noModelsDesc"), variant: "error" });
-      return;
+      // 模型列表可能当时还没准备好：单独重读模型，不动已经改过但未保存的设置
+      const key = state.current;
+      const env = state.envs.find(function (e) { return e.key === key; });
+      const res = env
+        ? await fetchServerLists(env.serverKey, function () { return state.current !== key; })
+        : null;
+      if (state.current !== key) return;
+      if (res && res.modelsRes.ok && res.modelsRes.models.length > 0) {
+        state.models = res.modelsRes.models;
+        if (envCache[key]) envCache[key].models = cloneJson(state.models);
+        touch();
+      } else {
+        toast.Show({ title: t("toast.noModels"), description: t("toast.noModelsDesc"), variant: "error" });
+        return;
+      }
     }
 
     const cur = state.picks[agentId];
