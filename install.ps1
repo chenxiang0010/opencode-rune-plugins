@@ -406,6 +406,27 @@ foreach ($p in $chosen) {
     $pluginRoots = @($RunePlugins)
     if (-not $WindowOnly -and (Test-HasServerHalf $p)) { $pluginRoots += $ServerPlugins }
 
+    # 只有窗口半的插件不该留在服务端插件目录：旧版本可能留下过占位副本，顺手清掉
+    if (-not $WindowOnly -and -not (Test-HasServerHalf $p)) {
+        $stale = Join-Path $ServerPlugins $p.Folder
+        $staleState = Get-DestState $stale
+        if ($staleState -eq "link") {
+            if ($DryRun) {
+                Write-Host ("  [dry-run] 删除多余的服务端链接 " + $stale) -ForegroundColor DarkGray
+            } else {
+                Remove-Link $stale
+                Write-Host ("  清理多余的服务端链接 " + $stale) -ForegroundColor DarkGray
+            }
+        } elseif ($staleState -eq "dir") {
+            if ($DryRun) {
+                Write-Host ("  [dry-run] 删除多余的服务端副本 " + $stale) -ForegroundColor DarkGray
+            } else {
+                Remove-Item -LiteralPath $stale -Recurse -Force
+                Write-Host ("  清理多余的服务端副本 " + $stale) -ForegroundColor DarkGray
+            }
+        }
+    }
+
     foreach ($destRoot in $pluginRoots) {
         $attempted++
         $path = Join-Path $destRoot $p.Folder
