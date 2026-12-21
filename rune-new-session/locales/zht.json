@@ -18,5 +18,6 @@
   "browse.pick": "選擇資料夾",
   "browse.loading": "載入中…",
   "browse.empty": "沒有子目錄",
-  "browse.error": "無法列出目錄：{{error}}"
+  "browse.error": "無法列出目錄：{{error}}",
+  "browse.drives": "本機"
 }

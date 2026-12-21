@@ -52,6 +52,10 @@ module.exports = plugin.defineWindow(function (ctx) {
   let browseError = "";
   // 当前服务器的主目录（用于 ~ 快捷）
   let browseHome = "";
+  // 本机 Windows 退到盘符根目录后再往上时的虚拟顶层，列出所有磁盘
+  const DRIVES_ROOT = "::drives::";
+  // 盘符列表缓存，按服务器 key 存
+  const driveCache = Object.create(null);
   // 路径输入框
   const browseEditor = ctx.CreateEditor("");
 
@@ -104,10 +108,12 @@ module.exports = plugin.defineWindow(function (ctx) {
     return (trimmed || sep) + sep + String(rel || "").replace(/^[\\/]+/, "");
   }
 
-  // 取上一级目录；已经是根目录就返回原值
+  // 取上一级目录；已经是根目录就返回原值（Windows 盘符根目录的上一级是磁盘列表顶层）
   function parentPath(dir) {
+    if (dir === DRIVES_ROOT) return DRIVES_ROOT;
     const s = String(dir || "").replace(/[\\/]+$/, "");
-    if (!s || s === "/" || /^[A-Za-z]:$/.test(s)) return dir;
+    if (!s || s === "/") return dir;
+    if (/^[A-Za-z]:$/.test(s)) return DRIVES_ROOT;
     const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
     if (i < 0) return dir;
     if (i === 0) return "/";
@@ -133,14 +139,48 @@ module.exports = plugin.defineWindow(function (ctx) {
     return "";
   }
 
-  // 把输入框里的 ~ 展开成主目录，并去掉首尾空白
+  // 把输入框里的 ~ 展开成主目录，并去掉首尾空白；只输入盘符时补上反斜杠
   function normalizeDirInput(input) {
     let s = String(input || "").trim();
     if (!s) return "";
     if (browseHome && (s === "~" || s.indexOf("~/") === 0 || s.indexOf("~\\") === 0)) {
       s = browseHome + s.slice(1);
     }
+    if (/^[A-Za-z]:$/.test(s)) s += "\\";
     return s;
+  }
+
+  // 列出本机 Windows 的可用盘符（如 C:\、D:\），失败时回退到当前盘符
+  async function listWindowsDrives(serverKey) {
+    if (driveCache[serverKey]) return driveCache[serverKey];
+    let drives = [];
+    try {
+      const res = await proc.RunAsync({
+        program: "powershell",
+        args: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.RootDirectory.FullName }",
+        ],
+        encoding: "utf8",
+        timeout: 15,
+      });
+      if (res && res.ok) {
+        const lines = String(res.stdout || "").replace(/\u0000/g, "").split(/\r?\n/);
+        for (const line of lines) {
+          const d = line.trim();
+          if (/^[A-Za-z]:[\\/]$/.test(d) && drives.indexOf(d) < 0) {
+            drives.push(d.replace("/", "\\"));
+          }
+        }
+      }
+    } catch (e) {
+      drives = [];
+    }
+    drives.sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0; });
+    if (drives.length) driveCache[serverKey] = drives;
+    return drives;
   }
 
   // 拉一台服务器的项目；失败返回空数组，不影响其它服务器
@@ -351,9 +391,27 @@ module.exports = plugin.defineWindow(function (ctx) {
     return { base: base, dirs: dirs };
   }
 
-  // 浏览弹窗跳到指定目录并列出子目录
+  // 浏览弹窗跳到指定目录并列出子目录；Windows 的虚拟顶层列出所有盘符
   async function browseTo(dir) {
     if (!browseServerKey) return;
+    if (dir === DRIVES_ROOT) {
+      browseLoading = true;
+      browseError = "";
+      changed.Fire();
+      try {
+        const drives = browseServerKey === "local" ? await listWindowsDrives(browseServerKey) : [];
+        browseDir = DRIVES_ROOT;
+        browseEntries = drives.map(function (d) { return { name: d, path: d }; });
+        browseEditor.SetText("");
+        if (!browseEntries.length) browseError = t("browse.empty");
+      } catch (e) {
+        browseError = e && e.message ? String(e.message) : String(e || "");
+      } finally {
+        browseLoading = false;
+        changed.Fire();
+      }
+      return;
+    }
     browseLoading = true;
     browseError = "";
     changed.Fire();
@@ -533,10 +591,10 @@ module.exports = plugin.defineWindow(function (ctx) {
         ui.button({
           key: "browse-up",
           text: t("browse.up"),
-          disabled: !browseDir,
+          disabled: !browseDir || browseDir === DRIVES_ROOT || parentPath(browseDir) === browseDir,
           onPress: view.Handler(function () { browseTo(parentPath(browseDir)); }),
         }),
-        ui.text(browseDir || "…", { key: "browse-cur", size: 12, color: "text-muted", grow: 1, truncate: true }),
+        ui.text(browseDir === DRIVES_ROOT ? t("browse.drives") : (browseDir || "…"), { key: "browse-cur", size: 12, color: "text-muted", grow: 1, truncate: true }),
       ]));
 
       // 目录列表
@@ -578,7 +636,7 @@ module.exports = plugin.defineWindow(function (ctx) {
           key: "browse-pick",
           text: t("browse.pick"),
           variant: "primary",
-          disabled: !browseDir || browseLoading,
+          disabled: !browseDir || browseLoading || browseDir === DRIVES_ROOT,
           onPress: view.Handler(function () { pickBrowseDir(); }),
         }),
       ]));

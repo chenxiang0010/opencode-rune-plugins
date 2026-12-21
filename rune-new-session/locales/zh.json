@@ -18,5 +18,6 @@
   "browse.pick": "选择文件夹",
   "browse.loading": "加载中…",
   "browse.empty": "没有子目录",
-  "browse.error": "无法列出目录：{{error}}"
+  "browse.error": "无法列出目录：{{error}}",
+  "browse.drives": "此电脑"
 }

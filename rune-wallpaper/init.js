@@ -49,6 +49,13 @@ module.exports = plugin.defineWindow(function (ctx) {
   const opacity = store.Value("opacity", DEFAULT_OPACITY);
   // 拖动滑杆时的实时值（0~1）。放内存里不写库，松手提交时才落到 opacity
   const opacityPreview = store.Memory("opacityPreview", 0);
+  // 烘焙好透明度的图片文件名、对应的原图和不透明度。
+  // 烘焙图直接带 alpha 像素，渲染时就不需要节点的 opacity，避免整窗离屏图层
+  const fadedSrc = store.Memory("fadedSrc", "");
+  const fadedFor = store.Memory("fadedFor", "");
+  const fadedAlpha = store.Memory("fadedAlpha", 0);
+  // 每次重新烘焙时自增，旧的异步结果回来就丢掉
+  let fadeToken = 0;
   // 插件目录的真实路径。开发机上是 junction，解析后指回源码目录。
   // 只用于设置页展示，解析失败就退回只显示文件名，不影响功能。
   // 用 Value 不用 Memory：Rune 1.1.0 的 Store 桥只暴露了 Value / SessionValue。
@@ -109,6 +116,93 @@ module.exports = plugin.defineWindow(function (ctx) {
       return { ok: false, why: why };
     }
     return { ok: true, out: (result.stdout || "").trim() };
+  }
+
+  // 按当前不透明度生成一张带 alpha 的副本：优先用 ImageMagick 转 WebP，
+  // 没有就用 WPF 解码后写 PNG。文件名带原图名、不透明度和原图修改时间，
+  // 原图或透明度变了都会得到新文件名，Images.Load 按文件名缓存也不会拿到旧图。
+  // 失败时静默返回，渲染退回原来的 opacity 方案。
+  async function ensureFaded(source, alpha) {
+    const pct = Math.round(Number(alpha) * 100);
+    if (!source || !(pct > 0)) return;
+    const token = ++fadeToken;
+    const safeBase = String(source).replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]+/g, "_");
+    const base = "fade-" + pct + "-" + safeBase;
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      dirExpr(),
+      "if (-not (Test-Path -LiteralPath $dir)) { throw (" + psQuote(t("err.pluginDir")) + " + $dir) }",
+      "$src = Join-Path $dir '" + psQuote(source) + "'",
+      "if (-not (Test-Path -LiteralPath $src)) { throw (" + psQuote(t("err.sourceImage")) + " + $src) }",
+      "$alpha = " + String(pct / 100),
+      "$stamp = (Get-Item -LiteralPath $src).LastWriteTimeUtc.Ticks",
+      "$base = '" + base + "-' + $stamp",
+      "$outWebp = Join-Path $dir ($base + '.webp')",
+      "$outPng = Join-Path $dir ($base + '.png')",
+      "$existing = if ((Test-Path -LiteralPath $outWebp) -and (Get-Item -LiteralPath $outWebp).Length -gt 0) { $outWebp } elseif ((Test-Path -LiteralPath $outPng) -and (Get-Item -LiteralPath $outPng).Length -gt 0) { $outPng } else { $null }",
+      "if ($existing) {",
+      "  Get-ChildItem -LiteralPath $dir -Filter 'fade-*' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne (Split-Path -Leaf $existing) } | Remove-Item -Force -ErrorAction SilentlyContinue",
+      "  Write-Output ('cached|' + (Split-Path -Leaf $existing))",
+      "  exit 0",
+      "}",
+      "$magick = (Get-Command magick -ErrorAction SilentlyContinue).Source",
+      "if ($magick) {",
+      "  $ErrorActionPreference = 'Continue'",
+      "  & $magick $src -auto-orient -resize '" + MAX_SIZE + "x" + MAX_SIZE + ">' -alpha set -channel A -evaluate multiply $alpha +channel -quality " + WEBP_QUALITY + " $outWebp 2>$null",
+      "  $ErrorActionPreference = 'Stop'",
+      "  if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $outWebp) -and (Get-Item -LiteralPath $outWebp).Length -gt 0) {",
+      "    Get-ChildItem -LiteralPath $dir -Filter 'fade-*' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne (Split-Path -Leaf $outWebp) } | Remove-Item -Force -ErrorAction SilentlyContinue",
+      "    Write-Output ('magick|' + (Split-Path -Leaf $outWebp))",
+      "    exit 0",
+      "  }",
+      "  if (Test-Path -LiteralPath $outWebp) { Remove-Item -LiteralPath $outWebp -Force -ErrorAction SilentlyContinue }",
+      "}",
+      "Add-Type -AssemblyName PresentationCore",
+      "Add-Type -AssemblyName WindowsBase",
+      "Add-Type -AssemblyName System.Xaml",
+      "$pcRef = [System.Windows.Media.Imaging.BitmapDecoder].Assembly.Location",
+      "$wbRef = [System.Windows.Threading.Dispatcher].Assembly.Location",
+      "$xamlRef = [System.Xaml.XamlReader].Assembly.Location",
+      "Add-Type -ReferencedAssemblies @($pcRef, $wbRef, $xamlRef) -TypeDefinition @\"",
+      "using System;",
+      "using System.IO;",
+      "using System.Windows.Media;",
+      "using System.Windows.Media.Imaging;",
+      "public static class WallpaperFade {",
+      "  public static void Run(string src, string dst, double alpha, int maxSize) {",
+      "    using (var fs = File.OpenRead(src)) {",
+      "      var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);",
+      "      BitmapSource frame = dec.Frames[0];",
+      "      double scale = Math.Min(1.0, Math.Min((double)maxSize / frame.PixelWidth, (double)maxSize / frame.PixelHeight));",
+      "      if (scale < 1.0) frame = new TransformedBitmap(frame, new ScaleTransform(scale, scale));",
+      "      var conv = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);",
+      "      int w = conv.PixelWidth, h = conv.PixelHeight, stride = w * 4;",
+      "      byte[] px = new byte[stride * h];",
+      "      conv.CopyPixels(px, stride, 0);",
+      "      byte a = (byte)Math.Round(Math.Max(0.0, Math.Min(1.0, alpha)) * 255.0);",
+      "      for (int i = 3; i < px.Length; i += 4) px[i] = (byte)((px[i] * a + 127) / 255);",
+      "      var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, stride);",
+      "      var enc = new PngBitmapEncoder();",
+      "      enc.Frames.Add(BitmapFrame.Create(bmp));",
+      "      using (var o = File.Create(dst)) enc.Save(o);",
+      "    }",
+      "  }",
+      "}",
+      "\"@",
+      "[WallpaperFade]::Run($src, $outPng, $alpha, " + MAX_SIZE + ")",
+      "if (-not (Test-Path -LiteralPath $outPng) -or (Get-Item -LiteralPath $outPng).Length -le 0) { throw 'fade image failed' }",
+      "Get-ChildItem -LiteralPath $dir -Filter 'fade-*' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne (Split-Path -Leaf $outPng) } | Remove-Item -Force -ErrorAction SilentlyContinue",
+      "Write-Output ('wpf|' + (Split-Path -Leaf $outPng))",
+    ].join("\n");
+    const r = await ps(script, 120);
+    if (token !== fadeToken) return;
+    if (!r.ok) return;
+    const parts = r.out.split("|");
+    const name = parts[1];
+    if (!name) return;
+    fadedSrc.Set(name);
+    fadedFor.Set(String(source));
+    fadedAlpha.Set(pct / 100);
   }
 
   // 解析插件目录的真实路径（junction 会指回源码目录），结果存进设置里。
@@ -212,6 +306,7 @@ module.exports = plugin.defineWindow(function (ctx) {
 
     // Set 之后槽位的 render 会自动重跑（它读了 src），新图立刻生效
     src.Set(name);
+    ensureFaded(name, liveOpacity()).catch(function () {});
     if (kind === "webp") {
       toast.Show({
         title: t("toast.changed"),
@@ -251,12 +346,15 @@ module.exports = plugin.defineWindow(function (ctx) {
     src.Set(DEFAULT_SRC);
     opacity.Set(DEFAULT_OPACITY);
     opacityPreview.Set(0);
+    ensureFaded(DEFAULT_SRC, DEFAULT_OPACITY).catch(function () {});
     toast.Show({ title: t("toast.reset"), variant: "success" });
   }
 
   // setup 阶段异步解析一次目录，拿到后设置页会自己刷新。
   // 解析失败不影响插件本身，设置页退回只显示文件名，所以这里吞掉异常
   resolveDir().catch(function () {});
+  // 启动时先按当前设置烘焙一张；没烘焙完之前渲染会临时退回 opacity 方案
+  ensureFaded(src.Get(), opacity.Get()).catch(function () {});
 
   // 铺满整窗的背景图层
   ctx.AddSlot({
@@ -272,18 +370,44 @@ module.exports = plugin.defineWindow(function (ctx) {
       const image = images.Load(source, { maxSize: MAX_SIZE });
       const state = images.State(image);
 
+      // 已经按当前图片和不透明度烘焙好、且加载完成的副本优先用：
+      // 不给节点传 opacity，Rune 就不会为整窗开离屏合成层
+      const bakedName = String(fadedSrc.Get() || "");
+      const bakedAlpha = Number(fadedAlpha.Get());
+      const bakedFor = String(fadedFor.Get() || "");
+      let bakedImage = null;
+      let bakedState = null;
+      if (bakedName && bakedFor === source && Math.abs(bakedAlpha - alpha) < 0.001) {
+        bakedImage = images.Load(bakedName, { maxSize: MAX_SIZE });
+        bakedState = images.State(bakedImage);
+      }
+      const useBaked = !!bakedState && bakedState.status === "loaded";
+
+      const drawImage = useBaked ? bakedImage : image;
+      const drawState = useBaked ? bakedState : state;
+
       // 图片彻底失败就不画，窗口回到正常外观
-      if (state.status === "failed") {
+      if (drawState.status === "failed") {
         return null;
       }
 
-      // 状态、文件名、不透明度都进 version：
-      // 三者都不变时整帧零 JS 执行
-      const version = state.status + "|" + source + "|" + alpha;
+      // 状态、文件名、不透明度、是否用烘焙图都进 version：
+      // 都不变时整帧零 JS 执行
+      const version = drawState.status + "|" + source + "|" + alpha + "|" + (useBaked ? "baked:" + bakedName : "raw");
       return view.Memo("wallpaper", version, function () {
+        if (useBaked) {
+          // 透明度已经写进图片像素里，这里不再传 opacity 和 placeholder
+          return ui.image({
+            key: "wallpaper-bg",
+            image: drawImage,
+            w: "full",
+            h: "full",
+            fit: "cover",
+          });
+        }
         return ui.image({
           key: "wallpaper-bg",
-          image: image,
+          image: drawImage,
           w: "full",
           h: "full",
           fit: "cover",
@@ -382,6 +506,7 @@ module.exports = plugin.defineWindow(function (ctx) {
                 if (event.committed) {
                   opacity.Set(next);
                   opacityPreview.Set(0);
+                  ensureFaded(src.Get(), next).catch(function () {});
                 } else {
                   opacityPreview.Set(next);
                 }

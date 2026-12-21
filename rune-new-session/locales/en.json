@@ -18,5 +18,6 @@
   "browse.pick": "Select folder",
   "browse.loading": "Loading…",
   "browse.empty": "No subfolders",
-  "browse.error": "Could not list folders: {{error}}"
+  "browse.error": "Could not list folders: {{error}}",
+  "browse.drives": "This PC"
 }
