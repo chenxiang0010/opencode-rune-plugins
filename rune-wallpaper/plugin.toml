@@ -20,3 +20,7 @@ scope = "global"
 [[stores]]
 name = "pluginDir"
 scope = "global"
+
+[[stores]]
+name = "baked"
+scope = "global"

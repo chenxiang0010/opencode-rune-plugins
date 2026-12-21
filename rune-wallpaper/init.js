@@ -49,11 +49,28 @@ module.exports = plugin.defineWindow(function (ctx) {
   const opacity = store.Value("opacity", DEFAULT_OPACITY);
   // 拖动滑杆时的实时值（0~1）。放内存里不写库，松手提交时才落到 opacity
   const opacityPreview = store.Memory("opacityPreview", 0);
+  // 上次烘焙好的图片信息持久化下来：重启后第一帧就能直接用烘焙图，
+  // 不用等 PowerShell 重新生成，也不会先退回 opacity 方案
+  const bakedPersisted = store.Value("baked", "");
+  // 读取上次保存的烘焙图信息，内容不合法就返回 null
+  function readBakedPersisted() {
+    try {
+      const value = JSON.parse(String(bakedPersisted.Get() || ""));
+      if (value && typeof value.name === "string" && value.name) {
+        return value;
+      }
+    } catch (e) {}
+    return null;
+  }
+  const initialBaked = readBakedPersisted();
   // 烘焙好透明度的图片文件名、对应的原图和不透明度。
   // 烘焙图直接带 alpha 像素，渲染时就不需要节点的 opacity，避免整窗离屏图层
-  const fadedSrc = store.Memory("fadedSrc", "");
-  const fadedFor = store.Memory("fadedFor", "");
-  const fadedAlpha = store.Memory("fadedAlpha", 0);
+  const fadedSrc = store.Memory("fadedSrc", initialBaked ? initialBaked.name : "");
+  const fadedFor = store.Memory("fadedFor", initialBaked ? String(initialBaked.source || "") : "");
+  const fadedAlpha = store.Memory("fadedAlpha", initialBaked ? Number(initialBaked.alpha) || 0 : 0);
+  // 烘焙是否进行中/失败：进行中且还没有可用烘焙图时先不画，避免退回离屏层
+  const fadePending = store.Memory("fadePending", false);
+  const fadeFailed = store.Memory("fadeFailed", false);
   // 每次重新烘焙时自增，旧的异步结果回来就丢掉
   let fadeToken = 0;
   // 插件目录的真实路径。开发机上是 junction，解析后指回源码目录。
@@ -126,6 +143,8 @@ module.exports = plugin.defineWindow(function (ctx) {
     const pct = Math.round(Number(alpha) * 100);
     if (!source || !(pct > 0)) return;
     const token = ++fadeToken;
+    // 不在这里清 failed：之前烘焙失败过的话，新一次尝试期间先继续走 opacity 兜底
+    fadePending.Set(true);
     const safeBase = String(source).replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]+/g, "_");
     const base = "fade-" + pct + "-" + safeBase;
     const script = [
@@ -196,13 +215,25 @@ module.exports = plugin.defineWindow(function (ctx) {
     ].join("\n");
     const r = await ps(script, 120);
     if (token !== fadeToken) return;
-    if (!r.ok) return;
+    if (!r.ok) {
+      fadePending.Set(false);
+      fadeFailed.Set(true);
+      return;
+    }
     const parts = r.out.split("|");
     const name = parts[1];
-    if (!name) return;
+    if (!name) {
+      fadePending.Set(false);
+      fadeFailed.Set(true);
+      return;
+    }
     fadedSrc.Set(name);
     fadedFor.Set(String(source));
     fadedAlpha.Set(pct / 100);
+    fadePending.Set(false);
+    fadeFailed.Set(false);
+    // 记下来，下次启动可以直接用
+    bakedPersisted.Set(JSON.stringify({ name: name, source: String(source), alpha: pct / 100 }));
   }
 
   // 解析插件目录的真实路径（junction 会指回源码目录），结果存进设置里。
@@ -375,27 +406,56 @@ module.exports = plugin.defineWindow(function (ctx) {
       const bakedName = String(fadedSrc.Get() || "");
       const bakedAlpha = Number(fadedAlpha.Get());
       const bakedFor = String(fadedFor.Get() || "");
+      const pending = !!fadePending.Get();
+      const failed = !!fadeFailed.Get();
+      const previewing = Number(opacityPreview.Get()) > 0;
       let bakedImage = null;
       let bakedState = null;
-      if (bakedName && bakedFor === source && Math.abs(bakedAlpha - alpha) < 0.001) {
+      if (bakedName) {
         bakedImage = images.Load(bakedName, { maxSize: MAX_SIZE });
         bakedState = images.State(bakedImage);
       }
-      const useBaked = !!bakedState && bakedState.status === "loaded";
+      const bakedLoaded = !!bakedState && bakedState.status === "loaded";
+      const bakedMatches = bakedLoaded && bakedFor === source && Math.abs(bakedAlpha - alpha) < 0.001;
 
-      const drawImage = useBaked ? bakedImage : image;
-      const drawState = useBaked ? bakedState : state;
+      let drawImage;
+      let drawState;
+      let mode;
+      if (bakedMatches) {
+        // 当前图片和不透明度的烘焙图已就绪
+        drawImage = bakedImage;
+        drawState = bakedState;
+        mode = "baked";
+      } else if (previewing) {
+        // 拖动滑杆的实时预览：临时用节点 opacity
+        drawImage = image;
+        drawState = state;
+        mode = "preview";
+      } else if (bakedLoaded && pending) {
+        // 正在生成新烘焙图：先继续显示旧烘焙图，不退回离屏层也不空白
+        drawImage = bakedImage;
+        drawState = bakedState;
+        mode = "stale";
+      } else if (failed) {
+        // 烘焙不可用（没有 ImageMagick 且 WPF 也解不了）：只能退回原来的 opacity 方案
+        drawImage = image;
+        drawState = state;
+        mode = "raw";
+      } else {
+        // 首次启动还没有烘焙图，或者正在等第一张烘焙图：先不画，避免开屏闪一下
+        return null;
+      }
 
       // 图片彻底失败就不画，窗口回到正常外观
       if (drawState.status === "failed") {
         return null;
       }
 
-      // 状态、文件名、不透明度、是否用烘焙图都进 version：
+      // 状态、文件名、不透明度、绘制方式都进 version：
       // 都不变时整帧零 JS 执行
-      const version = drawState.status + "|" + source + "|" + alpha + "|" + (useBaked ? "baked:" + bakedName : "raw");
+      const version = drawState.status + "|" + source + "|" + alpha + "|" + mode + "|" + bakedName + "|" + (drawImage === bakedImage ? "b" : "r");
       return view.Memo("wallpaper", version, function () {
-        if (useBaked) {
+        if (mode === "baked" || mode === "stale") {
           // 透明度已经写进图片像素里，这里不再传 opacity 和 placeholder
           return ui.image({
             key: "wallpaper-bg",

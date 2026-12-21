@@ -6,6 +6,8 @@ const Activity = require("./activity");
 const Hierarchy = require("./hierarchy");
 
 const POLL_SECONDS = 3;
+// 启动时服务端可能还没就绪：首次加载失败后按这些间隔自动重试（秒），不用手动点重试
+const LOAD_RETRY_DELAYS = [0.5, 1, 2, 3];
 const SYNC_DEBOUNCE = 0.4;
 const LIST_CONCURRENCY = 4;
 const READ_CONCURRENCY = 6;
@@ -244,7 +246,8 @@ FamilyModule.new = function (ctx, options) {
     return out;
   }
 
-  async function load(sessionId, quiet) {
+  async function load(sessionId, quiet, attempt) {
+    const tries = attempt || 0;
     generation += 1;
     const mine = generation;
     const cancelled = () => disposed || generation !== mine;
@@ -259,6 +262,17 @@ FamilyModule.new = function (ctx, options) {
       return;
     }
     if (!root) {
+      const retryDelay = LOAD_RETRY_DELAYS[tries];
+      if (retryDelay !== undefined && !disposed) {
+        // 服务端可能还在启动：保持加载状态静默重试，期间不显示失败提示
+        task.delay(retryDelay, () => {
+          if (disposed || generation !== mine || self.sessionId !== sessionId) {
+            return;
+          }
+          task.spawn(load, sessionId, quiet, tries + 1);
+        });
+        return;
+      }
       self.loading = false;
       self.failed = true;
       fire();
