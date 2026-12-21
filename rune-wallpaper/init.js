@@ -18,9 +18,6 @@ const DEFAULT_OPACITY = 0.15;
 const MAX_SIZE = 2560;
 // 选图转 WebP 时的画质，82 是体积和画质的平衡点
 const WEBP_QUALITY = 82;
-// 加载期间铺的底色，用主题背景色，避免闪一下白
-const PLACEHOLDER = "bg-base";
-
 // 设置页不透明度滑杆的范围（百分比）。存进 Store 的仍是 0~1 的小数
 const OPACITY_MIN_PCT = 5;
 const OPACITY_MAX_PCT = 50;
@@ -47,7 +44,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 两个持久化设置：图片文件名、不透明度。存在宿主数据库里，重启后还在
   const src = store.Value("src", DEFAULT_SRC);
   const opacity = store.Value("opacity", DEFAULT_OPACITY);
-  // 拖动滑杆时的实时值（0~1）。放内存里不写库，松手提交时才落到 opacity
+  // 拖动滑杆时设置页显示的值（0~1）。放内存里不写库，松手提交时才落到 opacity并更新壁纸
   const opacityPreview = store.Memory("opacityPreview", 0);
   // 上次烘焙好的图片信息持久化下来：重启后第一帧就能直接用烘焙图，
   // 不用等 PowerShell 重新生成，也不会先退回 opacity 方案
@@ -138,7 +135,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 按当前不透明度生成一张带 alpha 的副本：优先用 ImageMagick 转 WebP，
   // 没有就用 WPF 解码后写 PNG。文件名带原图名、不透明度和原图修改时间，
   // 原图或透明度变了都会得到新文件名，Images.Load 按文件名缓存也不会拿到旧图。
-  // 失败时静默返回，渲染退回原来的 opacity 方案。
+  // 失败时静默返回，渲染继续显示上一张烘焙图。
   async function ensureFaded(source, alpha) {
     const pct = Math.round(Number(alpha) * 100);
     if (!source || !(pct > 0)) return;
@@ -384,7 +381,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // setup 阶段异步解析一次目录，拿到后设置页会自己刷新。
   // 解析失败不影响插件本身，设置页退回只显示文件名，所以这里吞掉异常
   resolveDir().catch(function () {});
-  // 启动时先按当前设置烘焙一张；没烘焙完之前渲染会临时退回 opacity 方案
+  // 启动时先按当前设置烘焙一张；没烘焙完之前继续显示上一张烘焙图
   ensureFaded(src.Get(), opacity.Get()).catch(function () {});
 
   // 铺满整窗的背景图层
@@ -393,86 +390,24 @@ module.exports = plugin.defineWindow(function (ctx) {
     at: "window.overlay",
     order: -100,
     render: function (view) {
-      // 读设置和拖动预览：宿主会记住这几个依赖，一变这里就重跑
-      const source = src.Get();
-      const alpha = liveOpacity();
-
-      // 同一 src 返回同一个 ImageId，放 render 里调不会重复读盘
-      const image = images.Load(source, { maxSize: MAX_SIZE });
-      const state = images.State(image);
-
-      // 已经按当前图片和不透明度烘焙好、且加载完成的副本优先用：
-      // 不给节点传 opacity，Rune 就不会为整窗开离屏合成层
+      // 只依赖烘焙图：输入、拖动透明度或切换原图时都不重建壁纸节点。
+      // 新图生成期间继续显示上一张，绝不回退到会开整窗离屏层的 opacity 方案。
       const bakedName = String(fadedSrc.Get() || "");
-      const bakedAlpha = Number(fadedAlpha.Get());
-      const bakedFor = String(fadedFor.Get() || "");
-      const pending = !!fadePending.Get();
-      const failed = !!fadeFailed.Get();
-      const previewing = Number(opacityPreview.Get()) > 0;
-      let bakedImage = null;
-      let bakedState = null;
-      if (bakedName) {
-        bakedImage = images.Load(bakedName, { maxSize: MAX_SIZE });
-        bakedState = images.State(bakedImage);
-      }
-      const bakedLoaded = !!bakedState && bakedState.status === "loaded";
-      const bakedMatches = bakedLoaded && bakedFor === source && Math.abs(bakedAlpha - alpha) < 0.001;
+      if (!bakedName) return null;
 
-      let drawImage;
-      let drawState;
-      let mode;
-      if (bakedMatches) {
-        // 当前图片和不透明度的烘焙图已就绪
-        drawImage = bakedImage;
-        drawState = bakedState;
-        mode = "baked";
-      } else if (previewing) {
-        // 拖动滑杆的实时预览：临时用节点 opacity
-        drawImage = image;
-        drawState = state;
-        mode = "preview";
-      } else if (bakedLoaded && pending) {
-        // 正在生成新烘焙图：先继续显示旧烘焙图，不退回离屏层也不空白
-        drawImage = bakedImage;
-        drawState = bakedState;
-        mode = "stale";
-      } else if (failed) {
-        // 烘焙不可用（没有 ImageMagick 且 WPF 也解不了）：只能退回原来的 opacity 方案
-        drawImage = image;
-        drawState = state;
-        mode = "raw";
-      } else {
-        // 首次启动还没有烘焙图，或者正在等第一张烘焙图：先不画，避免开屏闪一下
-        return null;
-      }
+      const bakedImage = images.Load(bakedName, { maxSize: MAX_SIZE });
+      const bakedState = images.State(bakedImage);
+      if (bakedState.status !== "loaded") return null;
 
-      // 图片彻底失败就不画，窗口回到正常外观
-      if (drawState.status === "failed") {
-        return null;
-      }
-
-      // 状态、文件名、不透明度、绘制方式都进 version：
-      // 都不变时整帧零 JS 执行
-      const version = drawState.status + "|" + source + "|" + alpha + "|" + mode + "|" + bakedName + "|" + (drawImage === bakedImage ? "b" : "r");
+      // 文件名包含原图、透明度和源图修改时间；新烘焙图就绪后 version 才会变化。
+      const version = bakedState.status + "|" + bakedName;
       return view.Memo("wallpaper", version, function () {
-        if (mode === "baked" || mode === "stale") {
-          // 透明度已经写进图片像素里，这里不再传 opacity 和 placeholder
-          return ui.image({
-            key: "wallpaper-bg",
-            image: drawImage,
-            w: "full",
-            h: "full",
-            fit: "cover",
-          });
-        }
         return ui.image({
           key: "wallpaper-bg",
-          image: drawImage,
+          image: bakedImage,
           w: "full",
           h: "full",
           fit: "cover",
-          opacity: alpha,
-          placeholder: PLACEHOLDER,
         });
       });
     },
