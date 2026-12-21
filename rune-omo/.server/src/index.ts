@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { DISABLEABLE_BUILTINS, disabledAgentIDs, disablesBuiltinAgents, readAgents, selectAgents } from "./agents"
@@ -133,10 +133,15 @@ function promptDirectivesFor(options: AnyRecord, agentId: string): string {
   return out
 }
 
+/** 插件目录下由 Rune 设置页写入的选项文件路径 */
+function optionsFilePath(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "options.json")
+}
+
 function loadOptions(configured: unknown): AnyRecord {
   let fileOptions: AnyRecord = {}
   try {
-    const file = resolve(dirname(fileURLToPath(import.meta.url)), "..", "options.json")
+    const file = optionsFilePath()
     if (existsSync(file)) {
       const parsed = JSON.parse(readFileSync(file, "utf8"))
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) fileOptions = parsed as AnyRecord
@@ -799,6 +804,54 @@ export default {
         })
       }),
     )
+
+    // 监听 options.json：Rune 设置页保存后自动重放受影响的注册表，
+    // 即使 opencode reload 命令不可用（或宿主没有 CLI 通道）也能即时生效。
+    try {
+      const watchPath = optionsFilePath()
+      // 用 mtime + 大小做快照，避免 watcher 在文件内容没变时重复触发
+      const snapshot = (): string => {
+        try {
+          const info = statSync(watchPath)
+          return `${info.mtimeMs}:${info.size}`
+        } catch {
+          return ""
+        }
+      }
+      let lastSnapshot = snapshot()
+      let reloading = false
+      const reloadRegistries = async () => {
+        if (reloading) return
+        reloading = true
+        try {
+          const registries = [ctx.agent, ctx.skill, ctx.tool] as Array<{ reload?: () => Promise<void> } | undefined>
+          for (const registry of registries) {
+            if (registry && typeof registry.reload === "function") {
+              try {
+                await registry.reload()
+              } catch {
+                // 单个注册表重载失败不阻塞其它注册表
+              }
+            }
+          }
+        } finally {
+          reloading = false
+        }
+      }
+      // 手动轮询并用 unref：服务器进程存活时持续检查，测试或短命进程里不阻止退出
+      const timer = setInterval(() => {
+        const next = snapshot()
+        if (next === lastSnapshot) return
+        lastSnapshot = next
+        void reloadRegistries()
+      }, 500)
+      if (typeof (timer as { unref?: () => void }).unref === "function") {
+        ;(timer as { unref: () => void }).unref()
+      }
+      cleanups.push(() => clearInterval(timer))
+    } catch {
+      // 文件监听不可用时仍可依赖 opencode reload 重放 transform
+    }
 
     return async () => {
       for (const cleanup of cleanups.reverse()) {

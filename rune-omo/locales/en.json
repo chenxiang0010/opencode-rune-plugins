@@ -20,6 +20,7 @@
   "msg.loaded": "{{agents}} agents · {{models}} models",
   "msg.readOnlyServer": "This server's config is read-only",
   "msg.saving": "Saving…",
+  "msg.savedReloadFailed": "Saved, but server reload failed: {{error}}",
   "msg.savedCount": "Saved · {{count}} agents changed",
   "msg.reloading": "Reloading…",
   "msg.reloaded": "Config reloaded",

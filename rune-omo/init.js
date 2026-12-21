@@ -979,9 +979,11 @@ module.exports = plugin.defineWindow(function (ctx) {
     }
 
     state.busy = false;
+    let reloadError = "";
     if (failures.length === 0 && (changed > 0 || optionsChanged)) {
       // 写完配置和 options.json 后让服务器重新加载，否则新开关要等重启才生效
-      await reloadConfig(run, env);
+      const rr = await reloadConfig(run, env);
+      if (!rr.ok) reloadError = errText(rr.error) || t("err.reloadFailed");
       invalidateEnvCache(env.key);
     }
     recomputeDirty();
@@ -990,6 +992,13 @@ module.exports = plugin.defineWindow(function (ctx) {
     if (failures.length > 0) {
       setMessage(failures[0], true);
       toast.Show({ title: t("toast.saveFailed"), description: failures[0], variant: "error" });
+      return;
+    }
+    if (reloadError) {
+      // 文件已经写入，但重载命令失败；明确告诉用户，避免以为设置已经生效
+      const msg = t("msg.savedReloadFailed", { error: reloadError });
+      setMessage(msg, true);
+      toast.Show({ title: t("toast.saved"), description: msg, variant: "error" });
       return;
     }
     setMessage(changed > 0 || optionsChanged ? t("msg.savedCount", { count: changed }) : t("toast.noChanges"));

@@ -20,6 +20,7 @@
   "msg.loaded": "{{agents}} 个 agent · {{models}} 个模型",
   "msg.readOnlyServer": "这个服务器的配置文件是只读的",
   "msg.saving": "正在保存…",
+  "msg.savedReloadFailed": "已保存，但重载服务器失败：{{error}}",
   "msg.savedCount": "已保存 · 改 {{count}} 个 agent",
   "msg.reloading": "正在重载…",
   "msg.reloaded": "配置已重载",

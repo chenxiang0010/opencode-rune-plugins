@@ -1,6 +1,6 @@
 // @bun
 // src/index.ts
-import { existsSync as existsSync25, readFileSync as readFileSync16 } from "fs";
+import { existsSync as existsSync25, readFileSync as readFileSync16, statSync as statSync7 } from "fs";
 import { dirname as dirname16, resolve as resolve24 } from "path";
 import { fileURLToPath as fileURLToPath4 } from "url";
 
@@ -15052,10 +15052,13 @@ function promptDirectivesFor(options, agentId) {
   }
   return out;
 }
+function optionsFilePath() {
+  return resolve24(dirname16(fileURLToPath4(import.meta.url)), "..", "options.json");
+}
 function loadOptions(configured) {
   let fileOptions = {};
   try {
-    const file = resolve24(dirname16(fileURLToPath4(import.meta.url)), "..", "options.json");
+    const file = optionsFilePath();
     if (existsSync25(file)) {
       const parsed = JSON.parse(readFileSync16(file, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
@@ -15633,6 +15636,47 @@ Current goal:
         }
       });
     }));
+    try {
+      const watchPath = optionsFilePath();
+      const snapshot = () => {
+        try {
+          const info = statSync7(watchPath);
+          return `${info.mtimeMs}:${info.size}`;
+        } catch {
+          return "";
+        }
+      };
+      let lastSnapshot = snapshot();
+      let reloading = false;
+      const reloadRegistries = async () => {
+        if (reloading)
+          return;
+        reloading = true;
+        try {
+          const registries = [ctx.agent, ctx.skill, ctx.tool];
+          for (const registry of registries) {
+            if (registry && typeof registry.reload === "function") {
+              try {
+                await registry.reload();
+              } catch {}
+            }
+          }
+        } finally {
+          reloading = false;
+        }
+      };
+      const timer = setInterval(() => {
+        const next = snapshot();
+        if (next === lastSnapshot)
+          return;
+        lastSnapshot = next;
+        reloadRegistries();
+      }, 500);
+      if (typeof timer.unref === "function") {
+        timer.unref();
+      }
+      cleanups.push(() => clearInterval(timer));
+    } catch {}
     return async () => {
       for (const cleanup of cleanups.reverse()) {
         try {
