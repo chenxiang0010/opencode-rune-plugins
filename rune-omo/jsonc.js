@@ -494,4 +494,4 @@ function removePluginEntries(text, needles) {
   return { ok: true, text: text, removed: removed };
 }
 
-module.exports = { setAgentModel, setAgentConfig, removePluginEntries };
+module.exports = { setAgentModel, setAgentConfig, setAgentDisabled, removePluginEntries };

@@ -119,6 +119,7 @@ module.exports = plugin.defineWindow(function (ctx) {
     original: {},    // 加载时的原值快照
     disabled: {},    // { [agentId]: 是否禁用（Built In Agent 的 switch） }
     originalDisabled: {},
+    configHasEntry: {}, // { [agentId]: opencode.jsonc 的 agents 里是否有这个条目 }
     dirty: false,
     omo: {
       installed: false,
@@ -688,12 +689,22 @@ module.exports = plugin.defineWindow(function (ctx) {
     const original = {};
     const disabled = {};
     const originalDisabled = {};
+    const configHasEntry = {};
+    if (fromConfig) for (const id of Object.keys(fromConfig)) configHasEntry[id] = true;
+    if (fromFile) for (const id of Object.keys(fromFile)) configHasEntry[id] = true;
     for (const a of agents) {
       picks[a.id] = a.model;
       original[a.id] = modelKey(a.model);
       const d = !!disabledInit[a.id];
       disabled[a.id] = d;
       originalDisabled[a.id] = d;
+    }
+    // OMO agent 的 config disabled 应跟 OMO 选项一致；旧状态不一致时标成待保存，下次保存顺手修正
+    if (state.omo.installed) {
+      for (const oa of OMO_AGENTS) {
+        if (oa.id === "explore" || !(oa.id in originalDisabled)) continue;
+        disabled[oa.id] = configHasEntry[oa.id] ? !isOmoAgentEnabled(oa.id) : false;
+      }
     }
 
     state.agents = agents;
@@ -702,6 +713,7 @@ module.exports = plugin.defineWindow(function (ctx) {
     state.original = original;
     state.disabled = disabled;
     state.originalDisabled = originalDisabled;
+    state.configHasEntry = configHasEntry;
     state.loading = false;
     state.omo.busy = false;
     state.dirty = false;
@@ -923,6 +935,20 @@ module.exports = plugin.defineWindow(function (ctx) {
     touch();
   }
 
+  // 某个 OMO agent 当前是否启用（受总开关和逐个禁用列表控制）
+  function isOmoAgentEnabled(id) {
+    const o = state.omo.options;
+    if (o.agents === false) return false;
+    const list = Array.isArray(o.disabled_agents) ? o.disabled_agents : [];
+    return list.indexOf(id) < 0;
+  }
+
+  // 这个 id 是不是需要跟随 OMO 开关写 config disabled 的 agent（explore 是内置，不动）
+  function isManagedOmoAgent(id) {
+    if (!state.omo.installed || id === "explore") return false;
+    return OMO_AGENTS.some(function (oa) { return oa.id === id; });
+  }
+
   function recomputeDirty() {
     let dirty = false;
     for (const a of state.agents) {
@@ -951,16 +977,26 @@ module.exports = plugin.defineWindow(function (ctx) {
     for (const a of state.agents) {
       const want = modelKey(state.picks[a.id]);
       const modelChanged = want !== state.original[a.id];
-      const wantDisabled = !!state.disabled[a.id];
+      const value = state.picks[a.id];
+      let wantDisabled = !!state.disabled[a.id];
+      // OMO agent 的 config disabled 跟着 OMO 选项走：关掉时给配置里的 agents.<id>
+      // 打上 disabled:true，否则只剩 model 的条目会被 OpenCode 当成独立 agent 建出来
+      if (isManagedOmoAgent(a.id)) {
+        const shouldDisable = !isOmoAgentEnabled(a.id);
+        const hasEntry = !!state.configHasEntry[a.id] || !!value;
+        wantDisabled = shouldDisable && hasEntry;
+      }
       const disabledChanged = wantDisabled !== !!state.originalDisabled[a.id];
       if (!modelChanged && !disabledChanged) continue;
 
-      const value = state.picks[a.id];
       const r = await applyAgentModel(run, env, a.id, value || INHERIT, wantDisabled);
       if (r.ok) {
         if (!r.unchanged) changed++;
         state.original[a.id] = want;
+        state.disabled[a.id] = wantDisabled;
         state.originalDisabled[a.id] = wantDisabled;
+        if (want || wantDisabled) state.configHasEntry[a.id] = true;
+        else if (r.action === "removed-agent") state.configHasEntry[a.id] = false;
       } else {
         failures.push(a.id + ": " + (errText(r.error) || t("err.unknown")));
       }
