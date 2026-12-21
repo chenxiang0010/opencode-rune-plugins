@@ -85,6 +85,7 @@ M.new = function create(ctx, deps) {
   const server = ctx.GetService("Server");
   const sessions = ctx.GetService("Sessions");
   const system = ctx.GetService("System");
+  const app = ctx.GetService("App");
   // Day buckets start at local midnight; Psychoscript's Date only knows UTC.
   if (typeof system.UtcOffset === "function") {
     rm.setUtcOffset((ms) => system.UtcOffset(ms));
@@ -164,6 +165,13 @@ M.new = function create(ctx, deps) {
       return undefined;
     }
     return state.range === "week" ? "7d" : state.range === "month" ? "30d" : state.range === "quarter" ? "90d" : undefined;
+  }
+
+  function currentReport() {
+    if (source() === "console") {
+      return con.connected() ? state.consoleReports[exportRange() ?? ""] : undefined;
+    }
+    return state.localReport;
   }
 
   async function stats(from, to, tools) {
@@ -348,24 +356,9 @@ M.new = function create(ctx, deps) {
     return "accent";
   }
 
-  function bar(percent, color, marker) {
+  function bar(percent, tone, marker) {
     const p = clamp(percent, 0, 100);
-    if (marker === undefined || marker === null) {
-      return ui.progressBar({
-        key: "gu-bar-" + String(Math.round(p)) + "-" + String(color),
-        w: "full",
-        value: p,
-        max: 100,
-        tone: barTone(color),
-        height: 6,
-      });
-    }
-    const children = [
-      ui.row({ w: "full", h: 6, radius: 3, fill: "surface-3", clip: true }, [
-        ui.box({ h: 6, grow: Math.max(p, 0.0001), fill: color }),
-        ui.box({ h: 6, grow: Math.max(100 - p, 0.0001) }),
-      ]),
-    ];
+    const children = [ui.progressBar({ w: "full", value: p, max: 100, tone: tone, height: 6 })];
     if (marker !== undefined && marker !== null && marker > 0 && marker < 100) {
       children.push(
         ui.row({ pin: { left: 0, right: 0, top: 0 }, w: "full", h: 6 }, [
@@ -386,7 +379,7 @@ M.new = function create(ctx, deps) {
         ui.text(f.t("window." + w.key), BODY, { weight: "medium" }),
         ui.text(w.limited ? f.t("pace.limited") : f.t("left", { percent: Math.floor(w.left + 0.5) }), NUM),
       ]),
-      bar(w.used, model.levelColor(w.level), w.limited ? undefined : w.elapsed),
+      bar(w.used, model.levelTone(w.level), w.limited ? undefined : w.elapsed),
       ui.row({ justify: "between" }, [
         ui.text(f.t("pace." + w.pace), WEAK, { help: f.t("pace." + w.pace + ".hint") }),
         ui.text(resets, WEAK, { help: f.t("resets.at", { date: ctx.GetService("I18n").Date(w.resetsAt, "monthDayTime") }) }),
@@ -484,7 +477,7 @@ M.new = function create(ctx, deps) {
               ui.text(label, BODY, { truncate: true, grow: 1, shrink: true, minW: 0 }),
               ui.text(f.t("budget.spent", { spent: f.money(b.spent ?? 0), limit: f.money(b.limit ?? 0) }), NUM),
             ]),
-            bar(used, model.levelColor(level), undefined),
+            bar(used, model.levelTone(level), undefined),
             ui.row({ justify: "between" }, [
               ui.box({}),
               ui.text(f.t("resets.in", { duration: model.duration((b.resetsAt ?? now) - now) }), WEAK),
@@ -662,7 +655,7 @@ M.new = function create(ctx, deps) {
               w: 12,
               h: 12,
               radius: 6,
-              fill: "background",
+              fill: "bg-base",
               center: true,
             },
             [ui.box({ w: 8, h: 8, radius: 4, fill: colorFor(s.key) })],
@@ -1276,7 +1269,7 @@ M.new = function create(ctx, deps) {
       }
     }
 
-    // Display options: what the header chip and the bottom strip show.
+    // Display options: what the session-header chips, the title-bar pill and the sidebar block show.
     const prefs = display.Get();
     const bottom = bottomPrefs.Get();
     function setDisplay(patch) {
@@ -1295,6 +1288,28 @@ M.new = function create(ctx, deps) {
     ];
     body.push(
       ui.settingsList({ key: "gu-display-chip", title: f.t("display.chip") }, [
+        ui.settingsRow(
+          { id: "show-stats-chip", title: f.t("display.showStatsChip"), description: f.t("display.showStatsChip.description") },
+          ui.switch({
+            key: "gu-show-stats-chip",
+            checked: model.prefShown(prefs, "showStatsChip"),
+            label: f.t("display.showStatsChip"),
+            onChange: (ev) => {
+              setDisplay({ showStatsChip: ev.checked === true });
+            },
+          }),
+        ),
+        ui.settingsRow(
+          { id: "show-quota-chip", title: f.t("display.showQuotaChip"), description: f.t("display.showQuotaChip.description") },
+          ui.switch({
+            key: "gu-show-quota-chip",
+            checked: model.prefShown(prefs, "showQuotaChip"),
+            label: f.t("display.showQuotaChip"),
+            onChange: (ev) => {
+              setDisplay({ showQuotaChip: ev.checked === true });
+            },
+          }),
+        ),
         ui.settingsRow(
           { id: "display", title: f.t("display.chipShows"), description: f.t("display.chipShows.description") },
           ui.select({
@@ -1322,8 +1337,27 @@ M.new = function create(ctx, deps) {
         ),
       ]),
     );
-    // The sidebar quota rows exist only where the host draws that block (fork sidebar.footer,
-    // or the 1.13 bottom strip). Official 1.15 has neither, so it shows only the Usage dialog.
+    body.push(
+      ui.settingsList({ key: "gu-display-titlebar", title: f.t("display.titlebar") }, [
+        ui.settingsRow(
+          {
+            id: "show-quota-titlebar",
+            title: f.t("display.showQuotaTitlebar"),
+            description: f.t("display.showQuotaTitlebar.description"),
+          },
+          ui.switch({
+            key: "gu-show-quota-titlebar",
+            checked: model.prefShown(prefs, "showQuotaTitlebar"),
+            label: f.t("display.showQuotaTitlebar"),
+            onChange: (ev) => {
+              setDisplay({ showQuotaTitlebar: ev.checked === true });
+            },
+          }),
+        ),
+      ]),
+    );
+    // The sidebar quota rows follow the host's sidebar.footer block; when the slot was rejected,
+    // only the Usage dialog settings stay visible.
     const quotaRows = [];
     if (deps.showBottom) {
       quotaRows.push(
@@ -1382,22 +1416,101 @@ M.new = function create(ctx, deps) {
     return ui.col({ gap: 14, pb: 24 }, body);
   }
 
-  function renderActions(view) {
-    const entry = limits.peek(directory());
-    const url = isTable(entry.info) && isTable(entry.info.workspace) ? entry.info.workspace.usageURL : undefined;
-    if (typeof url !== "string") {
+  function csvEscape(value) {
+    const text = String(value);
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  // The loaded report as CSV: one row per bucket with its processed tokens, value and steps.
+  function buildCsv() {
+    const src = source();
+    const report = currentReport();
+    if (!report) {
       return undefined;
     }
-    return ui.button({
-      key: "gu-open-console",
-      text: f.t("console"),
-      icon: "outline-arrow-up-right",
-      variant: "ghost",
-      size: "small",
-      onPress: () => {
-        system.OpenExternal(url);
-      },
-    });
+    const [models] = catalog();
+    const valuation = rm.valuation(src, (providerID, id) => rm.priceOf(models, providerID, id));
+    const count = report.count ?? report.starts.length;
+    const lines = ["bucket,tokens,value_usd,steps"];
+    for (let index = 1; index <= count; index++) {
+      const bucket = report.perDay[index - 1];
+      let tokens = 0;
+      let value = 0;
+      let steps = 0;
+      if (isTable(bucket)) {
+        steps = bucket.steps ?? 0;
+        for (const usage of isTable(bucket.models) ? vals(bucket.models) : []) {
+          tokens += rm.processed(usage.tokens);
+          value += rm.measure(usage, "cost", valuation);
+        }
+      }
+      const start = report.starts[index - 1];
+      const label =
+        typeof start === "number" && Number.isFinite(start)
+          ? new Date(Math.floor(start / 1000) * 1000).toISOString()
+          : String(index);
+      lines.push([csvEscape(label), String(Math.round(tokens)), value.toFixed(4), String(steps)].join(","));
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  async function exportCsv() {
+    if (typeof app.WriteDataFileAsync !== "function" || typeof system.Reveal !== "function") {
+      return;
+    }
+    const csv = buildCsv();
+    if (csv === undefined) {
+      return;
+    }
+    const rel = "usage-report-" + source() + "-" + state.range + ".csv";
+    try {
+      const result = await app.WriteDataFileAsync(rel, csv, { createDirs: true });
+      if (result && result.ok) {
+        system.Reveal(app.PluginDataDir() + "/" + rel);
+      }
+    } catch (err) {
+      // The file could not be written: leave the report as it is.
+    }
+  }
+
+  function renderActions(view) {
+    const _ = changed.Version() + limits.changed.Version();
+    const entry = limits.peek(directory());
+    const url = isTable(entry.info) && isTable(entry.info.workspace) ? entry.info.workspace.usageURL : undefined;
+    const actions = [];
+    if (typeof url === "string") {
+      actions.push(
+        ui.button({
+          key: "gu-open-console",
+          text: f.t("console"),
+          icon: "outline-arrow-up-right",
+          variant: "ghost",
+          size: "small",
+          onPress: () => {
+            system.OpenExternal(url);
+          },
+        }),
+      );
+    }
+    if (typeof app.WriteDataFileAsync === "function" && typeof system.Reveal === "function") {
+      actions.push(
+        ui.button({
+          key: "gu-export-csv",
+          text: f.t("report.exportCsv"),
+          variant: "ghost",
+          size: "small",
+          disabled: currentReport() === undefined,
+          onPress: exportCsv,
+        }),
+      );
+    }
+    if (actions.length === 0) {
+      return undefined;
+    }
+    if (actions.length === 1) {
+      return actions[0];
+    }
+    return ui.row({ key: "gu-report-actions", gap: 6, align: "center" }, actions);
   }
 
   return { render: render, renderActions: renderActions, changed: changed, refresh: refresh, limitsView: limitsView, banner: banner };

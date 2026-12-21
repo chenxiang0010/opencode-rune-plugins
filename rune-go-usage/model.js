@@ -12,6 +12,11 @@ function isTable(value) {
   return typeof value === "object" && value !== null;
 }
 
+// A visibility preference: only an explicit false hides it, so a store saved before the key existed keeps it on.
+M.prefShown = function prefShown(prefs, key) {
+  return !(isTable(prefs) && prefs[key] === false);
+};
+
 // Luau's tonumber: numbers stay, numeric strings parse, anything else is undefined.
 function toNumber(value) {
   if (typeof value === "number") {
@@ -199,6 +204,11 @@ M.duration = function duration(ms) {
 
 M.levelColor = function levelColor(level) {
   return level >= 2 ? "status-danger" : level === 1 ? "status-warning" : "icon-base";
+};
+
+// Tone for `ui.progressBar` (accent, success, warning, danger or neutral), same thresholds as levelColor.
+M.levelTone = function levelTone(level) {
+  return level >= 2 ? "danger" : level === 1 ? "warning" : "neutral";
 };
 
 module.exports = M;

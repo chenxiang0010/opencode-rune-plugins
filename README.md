@@ -19,10 +19,10 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 
 | 本仓库目录 | 上游仓库 | 基准提交 |
 | --- | --- | --- |
-| rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `5448998`（0.2.4） |
-| rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `e34db8a`（0.3.4） |
+| rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `d2ddc51`（0.4.8） |
+| rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `c2ae8ee`（0.4.2） |
 
-本地改动（相对上游）：contract 1.22 + 版本号 +1、补 `locales/zh.json` 和 `locales/zht.json`、少量组件换新（见各插件代码）、精简掉 docs/test。
+本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放。
 
 ## rune-omo
 

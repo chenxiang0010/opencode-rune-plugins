@@ -6,20 +6,21 @@ const Graph = require("./graph");
 const Model = require("./model");
 const Text = require("./text");
 
-// 官方 Rune 的 `ui.canvas` 是矢量画布，没有 fork 那套 contentW/contentH/fitZoom 相机参数，直接用会把
-// 卡片按世界坐标画在右下角。这里关掉宿主相机，改用插件自己的 `ui.surface` 相机（可拖动、滚轮平移、缩放）。
-const USE_HOST_CAMERA = false;
+// The host camera (fork `ui.canvas`, contract 1.16) pans and zooms the graph by drag, wheel and pinch, as the
+// original's viewport does. The official host uses `ui.surface` below (its contract 1.22 `ui.canvas` is a 2D
+// vector primitive without pan/zoom camera props).
+const USE_HOST_CAMERA = true;
 const ZOOM_MIN = 0.4;
 const ZOOM_MAX = 2;
 const HEADER_H = 82;
-const RASTER_MAX = 1024;
 
 const CARD_W = Graph.CARD_W;
 
-// Fork-only `ui.canvas`: probed, never assumed.
+// Fork-only pan/zoom `ui.canvas` (contract 1.16): official contract 1.22 ships a 2D vector `ui.canvas` alongside
+// `ui.chart` without `contentW`/`fitZoom` camera props, so exclude hosts that expose `ui.chart`.
 let hasCanvas = false;
 try {
-  hasCanvas = typeof ui.canvas === "function";
+  hasCanvas = typeof ui.canvas === "function" && typeof ui.chart !== "function";
 } catch (e) {
   hasCanvas = false;
 }
@@ -38,9 +39,10 @@ const WHEEL_ZOOM = 0.0015;
 const View = {};
 
 /**
- * Deps: { ctx, family, t(key, args?), prefs (StoreValue of { mode, fold, autofit, autoOpen, narrowNoAutoOpen }),
+ * Deps: { ctx, family, t(key, args?), prefs (StoreValue of { mode, fold, autofit, autoOpen, narrowNoAutoOpen,
+ *   composerStrip, titlebarBadge }),
  *   uiChanged (ScriptSignal: panel-local state changed), openDetail(id, anchorKey), openTranscript(id, role),
- *   openPrompt(id), panelId, chrome }
+ *   openPrompt(id), openTasks(), panelId, chrome }
  */
 
 const STATE_COLOR = {
@@ -161,6 +163,7 @@ View.new = function (deps) {
   // ----------------------------------------------------------------------------------------------------------------
   // Derived layout, cached by data version, folds and width.
 
+  let foldVer = 0;
   let derivedKey = "";
   let derived = { cards: undefined, layout: undefined };
   function keepSet(sessionId) {
@@ -175,7 +178,7 @@ View.new = function (deps) {
   }
   function derive(tree, sessionId, width) {
     const p = prefs();
-    const key = `${family.changed.Version()}:${deps.uiChanged.Version()}:${deps.prefs.Version()}:${Math.floor(width / 8)}:${sessionId}`;
+    const key = `${family.changed.Version()}:${foldVer}:${deps.prefs.Version()}:${Math.floor(width / 8)}:${sessionId}`;
     if (key === derivedKey) {
       return derived;
     }
@@ -190,12 +193,15 @@ View.new = function (deps) {
       },
       (node) => node.preview
     );
-    derived = { cards: cards, layout: Graph.layoutCards(cards, width) };
+    const layout = Graph.layoutCards(cards, width);
+    layout.edgeSig = edgeSignature(layout);
+    derived = { cards: cards, layout: layout };
     return derived;
   }
 
   // ----------------------------------------------------------------------------------------------------------------
-  // Edges: one SVG for every connector, re-rasterized only when the layout, the zoom or the theme changes.
+  // Edges: one SVG for every connector, re-rasterized only when the layout or the theme changes (the scroll fallback
+// also keys it by its quantized zoom).
 
   let edgeKey = "";
   let edgeImage = undefined;
@@ -216,7 +222,7 @@ View.new = function (deps) {
     if (key === dotsKey && dotsImage) {
       return dotsImage;
     }
-    const scale = Math.min(2, RASTER_MAX / Math.max(w, h, 1));
+    const scale = Math.min(1, 1600 / Math.max(w, h, 1));
     const pw = Math.max(1, Math.ceil(w * scale));
     const ph = Math.max(1, Math.ceil(h * scale));
     const [dot, dotAlpha] = rgb("border-weak");
@@ -250,7 +256,7 @@ View.new = function (deps) {
     }
     const w = layout.width * k;
     const h = layout.height * k;
-    const scale = Math.min(2, RASTER_MAX / Math.max(w, h, 1));
+    const scale = Math.min(1.5, 1800 / Math.max(w, h, 1));
     const pw = Math.max(1, Math.ceil(w * scale));
     const ph = Math.max(1, Math.ceil(h * scale));
     const [line, lineAlpha] = rgb("border-strong");
@@ -351,6 +357,7 @@ View.new = function (deps) {
             label: T("fold.one"),
             onPress: () => {
               state.folded[node.id] = true;
+              foldVer += 1;
               bump();
             },
           },
@@ -420,6 +427,7 @@ View.new = function (deps) {
           for (const id of fold.memberIds) {
             delete state.folded[id];
           }
+          foldVer += 1;
           bump();
         },
       },
@@ -535,8 +543,15 @@ View.new = function (deps) {
     return clampCamera(bx, by, k, shown.lw, shown.lh, shown.w, shown.h);
   }
 
-  /** Freezes the camera where it is drawn, so autofit stops following once the reader moves it. */
+  /**
+   * Freezes the camera where it is drawn, so autofit stops following once the reader moves it. Once the camera
+   * is held, later wheel or drag events in the same frame keep accumulating on state: resetting to state.shown
+   * would discard every event before the deferred repaint but the last.
+   */
   function holdCamera() {
+    if (state.touched && state.k !== undefined && state.bx !== undefined && state.by !== undefined) {
+      return;
+    }
     const shown = state.shown;
     state.k = shown.k;
     state.bx = shown.bx;
@@ -544,8 +559,23 @@ View.new = function (deps) {
     state.touched = true;
   }
 
+  let cameraScheduled = false;
+  function bumpCamera() {
+    if (cameraScheduled) {
+      return;
+    }
+    cameraScheduled = true;
+    // At the end of the event batch, before the frame commits: one redraw per frame, no 24 ms cap.
+    task.defer(() => {
+      cameraScheduled = false;
+      try {
+        bump();
+      } catch (_) {}
+    });
+  }
+
   /** Zooms by `factor` keeping the world point under (px, py) in place. */
-  function zoomAt(factor, px, py) {
+  function zoomAt(factor, px, py, immediate) {
     holdCamera();
     const k = state.k;
     const nextK = Math.min(Math.max(k * factor, ZOOM_MIN), ZOOM_MAX);
@@ -556,7 +586,11 @@ View.new = function (deps) {
     const wy = (py - state.by) / k;
     state.k = nextK;
     [state.bx, state.by] = keepInView(px - wx * nextK, py - wy * nextK, nextK);
-    bump();
+    if (immediate) {
+      bump();
+    } else {
+      bumpCamera();
+    }
   }
 
   function onPointerDown(event) {
@@ -576,8 +610,13 @@ View.new = function (deps) {
       state.drag = undefined;
       return;
     }
-    [state.bx, state.by] = keepInView(drag.bx + (event.x - drag.x), drag.by + (event.y - drag.y), state.k);
-    bump();
+    const [nx, ny] = keepInView(drag.bx + (event.x - drag.x), drag.by + (event.y - drag.y), state.k);
+    if (Math.abs(nx - state.bx) < 0.5 && Math.abs(ny - state.by) < 0.5) {
+      return;
+    }
+    state.bx = nx;
+    state.by = ny;
+    bumpCamera();
   }
   function onPointerUp() {
     state.drag = undefined;
@@ -594,23 +633,31 @@ View.new = function (deps) {
       return;
     }
     if (event.alt) {
-      zoomAt(Math.exp(dy * WHEEL_ZOOM), Number(event.x) || state.shown.w / 2, Number(event.y) || state.shown.h / 2);
+      zoomAt(Math.exp(dy * WHEEL_ZOOM), Number(event.x) || state.shown.w / 2, Number(event.y) || state.shown.h / 2, false);
       return;
     }
     holdCamera();
+    let tx = state.bx;
+    let ty = state.by;
     // Shift turns a mouse wheel's vertical turn into a horizontal pan.
     if (event.shift && dx === 0) {
-      state.bx += dy;
+      tx += dy;
     } else {
-      state.bx += dx;
-      state.by += dy;
+      tx += dx;
+      ty += dy;
     }
-    [state.bx, state.by] = keepInView(state.bx, state.by, state.k);
-    bump();
+    const [nx, ny] = keepInView(tx, ty, state.k);
+    // Only skip when the clamp leaves the camera where it is: sub-pixel trackpad deltas must still add up.
+    if (nx === state.bx && ny === state.by) {
+      return;
+    }
+    state.bx = nx;
+    state.by = ny;
+    bumpCamera();
   }
 
   /** The graph under the plugin's camera: a surface behind the cards takes drags and the wheel. */
-  function surfaceBody(layout, props, viewW, viewH, k) {
+  function surfaceBody(layout, props, viewW, viewH, k, view) {
     const cw = layout.width * k;
     const ch = layout.height * k;
     const currentIds = {};
@@ -667,8 +714,8 @@ View.new = function (deps) {
       const gy = (((by % GRID) + GRID) % GRID) - GRID;
       children.push(ui.image({ image: grid, pin: { left: gx, top: gy }, w: gw, h: gh, fit: "fill" }));
     }
-    const rk = Math.max(0.05, Math.round(k * 20) / 20);
-    const image = edgesImage(layout, rk, `${edgeSignature(layout)}:${rk}:${scheme}:${theme.Current().id}:n`, false);
+    const sig = layout.edgeSig || edgeSignature(layout);
+    const image = edgesImage(layout, 1, `${sig}:1:${scheme}:${theme.Current().id}:n`, false);
     if (image) {
       children.push(ui.image({ image: image, pin: { left: bx, top: by }, w: cw, h: ch, fit: "fill" }));
     }
@@ -684,18 +731,40 @@ View.new = function (deps) {
         onScroll: onScroll,
       })
     );
-    for (const card of layout.cards) {
-      if (card.kind === "fold") {
-        children.push(foldCard(card, k, bx, by));
-      } else {
-        children.push(agentCard(card, k, bx, by, props.sessionId));
+    // The cards live in world coordinates (origin 0, 0) inside one clipped box pinned at (bx, by), and the
+    // layer is memoized: a drag changes the box pin only and rebuilds no card while the zoom stays. The
+    // version covers everything a card draws from: the derive key (family data, fold counter, prefs,
+    // width bucket, session id), zoom, the selected session, theme and locale; running durations come from
+    // family.changed, which the poll and server events fire when they re-read the nodes.
+    const cardVersion = [
+      derivedKey,
+      k,
+      props.sessionId,
+      scheme,
+      theme.Current().id,
+      i18n.Locale().id,
+    ].join("|");
+    const cards = view.Memo("surface-cards", cardVersion, () => {
+      const nodes = [];
+      for (const card of layout.cards) {
+        if (card.kind === "fold") {
+          nodes.push(foldCard(card, k, 0, 0));
+        } else {
+          nodes.push(agentCard(card, k, 0, 0, props.sessionId));
+        }
       }
+      return ui.box({ key: "cards", w: cw, h: ch }, nodes);
+    });
+    if (cards) {
+      children.push(
+        ui.box({ key: "card-layer", pin: { left: bx, top: by }, w: cw, h: ch, clip: true }, [cards])
+      );
     }
     return ui.box({ w: "full", grow: 1, minH: 0, clip: true, key: "canvas" }, children);
   }
 
   /** Returns `[body, k]` (`k` is undefined under the host camera). */
-  function graphBody(tree, props) {
+  function graphBody(tree, props, view) {
     const viewW = props.width;
     const viewH = Math.max(120, props.height - HEADER_H);
     const d = derive(tree, props.sessionId, viewW);
@@ -705,7 +774,7 @@ View.new = function (deps) {
     }
     if (hasSurface) {
       const kk = zoomFor(layout, viewW, viewH, tree.id);
-      return [surfaceBody(layout, props, viewW, viewH, kk), kk];
+      return [surfaceBody(layout, props, viewW, viewH, kk, view), kk];
     }
     const k = zoomFor(layout, viewW, viewH, tree.id);
     const cw = layout.width * k;
@@ -912,6 +981,7 @@ View.new = function (deps) {
             clearObject(state.folded);
           }
           clearObject(state.expanded);
+          foldVer += 1;
           setPref("fold", nextValue);
           bump();
         },
@@ -919,9 +989,9 @@ View.new = function (deps) {
     ];
     if (mode === "graph" && k !== undefined) {
       const zoom = (factor) => {
-        if (hasSurface && !hasCanvas) {
+        if (hasSurface && !(USE_HOST_CAMERA && hasCanvas)) {
           // Around the middle of the view, as the host camera's cluster does.
-          zoomAt(factor, state.shown.w / 2, state.shown.h / 2);
+          zoomAt(factor, state.shown.w / 2, state.shown.h / 2, true);
           return;
         }
         state.k = Math.min(Math.max(k * factor, ZOOM_MIN), ZOOM_MAX);
@@ -1003,7 +1073,7 @@ View.new = function (deps) {
       } else if (!tree) {
         body = ui.col({ w: "full", grow: 1, center: true }, [ui.shimmer(T("loading.title"), { color: "text-weak" })]);
       } else if (mode === "graph") {
-        [body, k] = graphBody(tree, props);
+        [body, k] = graphBody(tree, props, view);
       } else {
         body = treeBody(tree, props);
       }
@@ -1026,6 +1096,108 @@ View.new = function (deps) {
       children.push(body);
       return ui.col({ w: "full", h: "full" }, children);
     });
+  };
+
+  // ----------------------------------------------------------------------------------------------------------------
+  // Composer strip and titlebar badge slots.
+
+  /** `composer.before` slot: a compact strip above the composer when the session has subagents. */
+  api.composerStrip = function (view, props) {
+    if (!props || props.draft === true) {
+      return null;
+    }
+    const sessionId = props.sessionId;
+    if (typeof sessionId !== "string" || sessionId === "") {
+      return null;
+    }
+    family.ensure(sessionId);
+    const _ = family.changed.Version() + deps.uiChanged.Version() + deps.prefs.Version();
+    if (prefs().composerStrip === false) {
+      return null;
+    }
+    if (family.sessionId !== sessionId) {
+      return null;
+    }
+    const tree = family.getTree();
+    const stats = family.stats;
+    if (!tree || !stats || stats.sessions <= 0) {
+      return null;
+    }
+    const text = T("subagents", { count: stats.sessions }) + " · " + T("count.running", { count: stats.running });
+    const key = "taskgraph-composer-" + sessionId;
+    // The slot's root element takes the slot's own id, so the keyed button sits inside a wrapper.
+    return ui.row({ align: "center" }, [
+      ui.row(
+        {
+          key: key,
+          gap: 6,
+          px: 8,
+          h: 26,
+          radius: 6,
+          align: "center",
+          hover: "surface-hover",
+          press: "surface-press",
+          role: "button",
+          focusable: true,
+          label: text,
+          help: T("composer.strip.help"),
+          onPress: () => {
+            deps.openTasks();
+          },
+        },
+        [
+          ui.icon("checklist", { size: 12, color: "icon-weak" }),
+          ui.text("{1}", { size: 12, color: "text-weak", noWrap: true }, text),
+        ]
+      ),
+    ]);
+  };
+
+  /** `titlebar.end` slot: "N running / M failed" badge, only while any subagent is running or failed. */
+  api.titlebarBadge = function (view, props) {
+    if (!props) {
+      return null;
+    }
+    const sessionId = props.sessionId;
+    if (typeof sessionId !== "string" || sessionId === "") {
+      return null;
+    }
+    family.ensure(sessionId);
+    const _ = family.changed.Version() + deps.uiChanged.Version() + deps.prefs.Version();
+    if (prefs().titlebarBadge === false) {
+      return null;
+    }
+    if (family.sessionId !== sessionId) {
+      return null;
+    }
+    const tree = family.getTree();
+    const stats = family.stats;
+    if (!tree || !stats || (stats.running <= 0 && stats.failed <= 0)) {
+      return null;
+    }
+    const text = T("titlebar.badge", { running: stats.running, failed: stats.failed });
+    const key = "taskgraph-titlebar-" + sessionId;
+    // The slot's root element takes the slot's own id, so the keyed clickable box sits inside a wrapper.
+    return ui.row({ align: "center" }, [
+      ui.box(
+        {
+          key: key,
+          px: 2,
+          py: 1,
+          radius: 6,
+          hover: "surface-hover",
+          press: "surface-press",
+          role: "button",
+          focusable: true,
+          label: text,
+          help: T("titlebar.title"),
+          onPress: () => {
+            deps.openTasks();
+          },
+        },
+        [ui.badge({ text: text, variant: stats.failed > 0 ? "danger" : "accent", icon: "checklist" })]
+      ),
+    ]);
   };
 
   // ----------------------------------------------------------------------------------------------------------------

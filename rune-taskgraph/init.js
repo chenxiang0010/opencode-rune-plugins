@@ -4,6 +4,7 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const Model = require("./model");
+const Graph = require("./graph");
 const FamilyModule = require("./family");
 const ViewModule = require("./view");
 
@@ -11,7 +12,15 @@ const PANEL_ID = "tasks";
 /** A subagent's session lands a moment before its title; wait before deciding, as the original does. */
 const AUTO_OPEN_DEBOUNCE = 0.5;
 
-const DEFAULT_PREFS = Object.freeze({ mode: "graph", fold: false, autofit: true, autoOpen: true, narrowNoAutoOpen: true });
+const DEFAULT_PREFS = Object.freeze({
+  mode: "graph",
+  fold: false,
+  autofit: true,
+  autoOpen: true,
+  narrowNoAutoOpen: true,
+  composerStrip: true,
+  titlebarBadge: true,
+});
 
 function isTable(value) {
   return typeof value === "object" && value !== null;
@@ -27,6 +36,12 @@ module.exports = plugin.defineWindow((ctx) => {
   const theme = ctx.GetService("Theme");
   const store = ctx.GetService("Store");
   const server = ctx.GetService("Server");
+  let composer;
+  try {
+    composer = ctx.GetService("Composer");
+  } catch (e) {
+    composer = undefined;
+  }
 
   async function isReviewerNow(sessionId) {
     try {
@@ -117,6 +132,79 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const family = FamilyModule.new(ctx, { panelId: PANEL_ID, t: T, onSubagent: onSubagent });
+
+  function collectSubagents(tree) {
+    const out = [];
+    function walk(node) {
+      const children = node && Array.isArray(node.children) ? node.children : [];
+      for (const child of children) {
+        if (child.role === "subagent") {
+          out.push(child);
+        }
+        walk(child);
+      }
+    }
+    walk(tree);
+    return out;
+  }
+
+  function finishedSubagents(tree) {
+    return collectSubagents(tree).filter((node) => node.status === "succeeded" || node.status === "failed" || node.status === "interrupted");
+  }
+
+  /** The loaded tree when it belongs to the routed session. */
+  function routedTree() {
+    const routed = sessions.Routed();
+    if (!routed || typeof routed.id !== "string" || family.sessionId !== routed.id) {
+      return undefined;
+    }
+    return family.getTree();
+  }
+
+  /** Synchronous `@task:` suggestions from the family already in memory (host caps at 32 items). */
+  function mentionItems(text, context) {
+    const sessionId = context && typeof context.sessionId === "string" ? context.sessionId : undefined;
+    if (!sessionId || family.sessionId !== sessionId) {
+      return [];
+    }
+    const tree = family.getTree();
+    if (!tree) {
+      return [];
+    }
+    const needle = typeof text === "string" ? text.trim().toLowerCase() : "";
+    const items = [];
+    for (const node of collectSubagents(tree)) {
+      if (items.length >= 32) {
+        break;
+      }
+      const label = typeof node.title === "string" && node.title !== "" ? node.title : node.id;
+      const description = T("state." + Graph.stateOf(node.status)) + " · " + node.agent;
+      if (needle !== "" && label.toLowerCase().indexOf(needle) === -1 && description.toLowerCase().indexOf(needle) === -1) {
+        continue;
+      }
+      items.push({ id: node.id, label: label, description: description, text: "@task:" + label });
+    }
+    return items;
+  }
+
+  /** Plain-text summary of the finished subagents: title, state, prompt preview and newest reply preview. */
+  function summaryText(tree) {
+    const finished = finishedSubagents(tree);
+    if (finished.length === 0) {
+      return "";
+    }
+    const lines = [T("summary.heading", { count: finished.length })];
+    for (const node of finished) {
+      lines.push(T("summary.item", { title: node.title, agent: node.agent, state: T("state." + Graph.stateOf(node.status)) }));
+      if (typeof node.summary === "string" && node.summary !== "") {
+        lines.push(T("summary.prompt", { text: node.summary }));
+      }
+      if (typeof node.preview === "string" && node.preview !== "") {
+        lines.push(T("summary.result", { text: node.preview }));
+      }
+    }
+    return lines.join("\n");
+  }
 
   // A running clock for the open detail popover (1 Hz, only while it is open).
   const clock = ctx.CreateSignal();
@@ -282,6 +370,7 @@ module.exports = plugin.defineWindow((ctx) => {
     openDetail: openDetail,
     openTranscript: openTranscript,
     openPrompt: openPrompt,
+    openTasks: openTasks,
     panelId: PANEL_ID,
     chrome: chrome,
   });
@@ -367,7 +456,73 @@ module.exports = plugin.defineWindow((ctx) => {
     run: openTasks,
   });
 
-  // No titlebar/sidebar-footer button, by the user's choice: the panel opens from the + menu and the palette.
+  // Composer add-menu entry: inserts a plain-text summary of the finished subagents into the active composer.
+  try {
+    if (typeof ctx.AddMenuItem === "function") {
+      ctx.AddMenuItem({
+        menu: "composer.add",
+        id: "summarize",
+        order: 100,
+        title: T("composer.summarize"),
+        icon: "checklist",
+        when: () => {
+          const tree = routedTree();
+          return !!tree && collectSubagents(tree).length > 0;
+        },
+        enabled: () => {
+          const tree = routedTree();
+          return !!tree && finishedSubagents(tree).length > 0;
+        },
+        run: () => {
+          try {
+            const tree = routedTree();
+            if (!composer || !tree) {
+              return;
+            }
+            const text = summaryText(tree);
+            if (text !== "") {
+              composer.InsertText(text);
+            }
+          } catch (e) {}
+        },
+      });
+    }
+  } catch (e) {}
+
+  // `@task:` mention provider: subagents of the session already loaded in memory.
+  try {
+    if (typeof ctx.AddMentionProvider === "function") {
+      ctx.AddMentionProvider({
+        id: "subagents",
+        label: T("mention.label"),
+        icon: "checklist",
+        prefix: "task:",
+        query: (text, context) => mentionItems(text, context),
+      });
+    }
+  } catch (e) {}
+
+  // Composer strip and titlebar badge: optional contributions, so an older host keeps loading the rest.
+  try {
+    if (typeof ctx.AddSlot === "function") {
+      ctx.AddSlot({
+        id: "composer-strip",
+        at: "composer.before",
+        order: 10,
+        render: (v, props) => view.composerStrip(v, props),
+      });
+    }
+  } catch (e) {}
+  try {
+    if (typeof ctx.AddSlot === "function") {
+      ctx.AddSlot({
+        id: "titlebar-badge",
+        at: "titlebar.end",
+        order: 10,
+        render: (v, props) => view.titlebarBadge(v, props),
+      });
+    }
+  } catch (e) {}
 
   const SEGMENTS = [
     { id: "graph", icon: "branch" },
@@ -410,6 +565,16 @@ module.exports = plugin.defineWindow((ctx) => {
             toggle("narrowNoAutoOpen", true)
           ),
         ]),
+        ui.settingsList({ title: T("settings.section.placement") }, [
+          ui.settingsRow(
+            { id: "composerStrip", title: T("settings.composerStrip"), description: T("settings.composerStrip.description") },
+            toggle("composerStrip", true)
+          ),
+          ui.settingsRow(
+            { id: "titlebarBadge", title: T("settings.titlebarBadge"), description: T("settings.titlebarBadge.description") },
+            toggle("titlebarBadge", true)
+          ),
+        ]),
       ]);
     });
   }
@@ -425,6 +590,8 @@ module.exports = plugin.defineWindow((ctx) => {
       { id: "autofit", title: T("settings.autofit") },
       { id: "autoOpen", title: T("settings.autoOpen") },
       { id: "narrowNoAutoOpen", title: T("settings.narrowNoAutoOpen") },
+      { id: "composerStrip", title: T("settings.composerStrip") },
+      { id: "titlebarBadge", title: T("settings.titlebarBadge") },
     ],
     render: (v) => renderSettings(v),
   });

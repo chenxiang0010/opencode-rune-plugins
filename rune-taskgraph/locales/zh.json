@@ -82,5 +82,19 @@
   "settings.autoOpen": "子 agent 启动时打开任务",
   "settings.autoOpen.description": "当前显示的对话启动了新的子 agent 时，在侧边面板显示任务标签页。正在看的标签页保持不变。",
   "settings.narrowNoAutoOpen": "窄窗口下不自动打开",
-  "settings.narrowNoAutoOpen.description": "窄窗口下侧边面板会盖住对话，所以那里任务不会自动打开（手动还是可以打开）。"
+  "settings.narrowNoAutoOpen.description": "窄窗口下侧边面板会盖住对话，所以那里任务不会自动打开（手动还是可以打开）。",
+  "titlebar.badge": "{{running}} 运行中 / {{failed}} 失败",
+  "composer.strip.help": "打开任务图",
+  "composer.summarize": "汇总子 agent",
+  "mention.label": "子 agent",
+  "summary.heading.one": "子 agent 摘要（已完成 {{count}} 个）：",
+  "summary.heading.other": "子 agent 摘要（已完成 {{count}} 个）：",
+  "summary.item": "- {{title}}（{{agent}} · {{state}}）",
+  "summary.prompt": "  提示词：{{text}}",
+  "summary.result": "  结果：{{text}}",
+  "settings.section.placement": "显示位置",
+  "settings.composerStrip": "在输入框上方显示子 agent 条",
+  "settings.composerStrip.description": "显示会话里有多少子 agent、多少正在运行的紧凑条；点击打开任务。",
+  "settings.titlebarBadge": "在标题栏显示子 agent 计数",
+  "settings.titlebarBadge.description": "显示正在运行或失败子 agent 数量的标记；点击打开任务。"
 }

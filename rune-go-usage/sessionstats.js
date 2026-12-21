@@ -15,8 +15,7 @@ const TAIL = 30;
 const MAX_SESSIONS = 50;
 // Some providers (local servers, proxies) hold a short answer back and send it in one chunk, so its tokens land a
 // few milliseconds apart and (streamed - firstToken) says nothing about how fast it was generated: hundreds of
-// tokens over 15 ms read as 20000 tok/s. A step faster than this, over a window shorter than BURST_MS, is a burst.
-const BURST_MS = 500;
+// tokens over 15 ms read as 20000 tok/s. A step faster than BURST_TPS is a burst, whatever its window.
 const BURST_TPS = 1000;
 
 /**
@@ -100,7 +99,10 @@ M.decodeWindow = function decodeWindow(m) {
     return undefined;
   }
   const window = Math.max(0, m.streamed - (m.firstToken ?? m.created));
-  if (m.tokens > 0 && window < BURST_MS && m.tokens / (window / 1000) > BURST_TPS) {
+  // Any step faster than BURST_TPS is measured over its whole time, however long its window: reasoning tokens
+  // that arrive before the first visible token, or a tool call's arguments sent as one chunk, made a 2 s step
+  // read as 1090 tok/s.
+  if (m.tokens > 0 && m.tokens / (Math.max(window, 1) / 1000) > BURST_TPS) {
     return Math.max(window, m.streamed - m.created);
   }
   return window;
@@ -200,8 +202,28 @@ function inputIndex(messages, finish, legacy) {
   return input;
 }
 
-// The speed OpenCode prints under the newest answer that has one (SessionTurn.tokensPerSecond).
-M.turnTps = function turnTps(messages) {
+// The speeds of the session's newest settled steps (oldest first), across turns: the chart beside the recent
+// speed shows the trend even when the newest turn had a single step.
+const TREND_STEPS = 40;
+M.recentSpeeds = function recentSpeeds(messages, limit) {
+  const out = [];
+  for (let i = messages.length - 1; i >= 0 && out.length < limit; i--) {
+    const m = messages[i];
+    if (m.type !== "assistant" || !(m.tokens > 0)) {
+      continue;
+    }
+    const window = M.decodeWindow(m);
+    if (window !== undefined && window > 0) {
+      out.push(m.tokens / (window / 1000));
+    }
+  }
+  return out.reverse();
+};
+
+// The newest assistant turn with its steps settled: OpenCode's turn speed (SessionTurn.tokensPerSecond),
+// the most recent step's speed, the fastest step, the turn's output tokens and each step's speed for the
+// sparkline. Undefined until every step of that turn has streamed.
+M.turnSummary = function turnSummary(messages) {
   let legacy = true;
   for (const m of messages) {
     if (m.type === "idle") {
@@ -217,6 +239,9 @@ M.turnTps = function turnTps(messages) {
       let settled = 0;
       let total = 0;
       let output = 0;
+      let recentTps = undefined;
+      let peakTps = undefined;
+      const stepSpeeds = [];
       for (let j = start + 1; j <= i; j++) {
         const m = messages[j - 1];
         if (m.type === "assistant") {
@@ -226,11 +251,26 @@ M.turnTps = function turnTps(messages) {
           if (window !== undefined) {
             settled += 1;
             total += window;
+            if (window > 0 && m.tokens > 0) {
+              const speed = m.tokens / (window / 1000);
+              stepSpeeds.push(speed);
+              recentTps = speed;
+              if (peakTps === undefined || speed > peakTps) {
+                peakTps = speed;
+              }
+            }
           }
         }
       }
-      if (steps > 0 && settled === steps && output > 0 && total > 0) {
-        return output / (total / 1000);
+      if (steps > 0 && settled === steps && output > 0 && total > 0 && recentTps !== undefined) {
+        return {
+          trendSpeeds: M.recentSpeeds(messages, TREND_STEPS),
+          turnTps: output / (total / 1000),
+          recentTps: recentTps,
+          peakTps: peakTps,
+          outputTokens: output,
+          stepSpeeds: stepSpeeds,
+        };
       }
       // Skip to the turn before this one.
       i = Math.max(0, start);
@@ -238,6 +278,12 @@ M.turnTps = function turnTps(messages) {
     i -= 1;
   }
   return undefined;
+};
+
+// The speed OpenCode prints under the newest answer that has one (SessionTurn.tokensPerSecond).
+M.turnTps = function turnTps(messages) {
+  const summary = M.turnSummary(messages);
+  return summary ? summary.turnTps : undefined;
 };
 
 // "45.2s" under a minute, "2m42s" from there on.
@@ -264,7 +310,7 @@ M.newStore = function newStore(ctx) {
 
   /**
    * @typedef {{ byId: Record<string, Msg>, sorted?: Msg[], loaded: boolean, busy: boolean, seenVersion: number,
-   *   wantVersion: number, usedAt: number, stats?: Stats, turnTps?: number }} Entry
+   *   wantVersion: number, usedAt: number, stats?: Stats, turn?: ReturnType<typeof M.turnSummary> }} Entry
    */
   const entries = {};
   let clock = 0;
@@ -297,6 +343,7 @@ M.newStore = function newStore(ctx) {
     }
     e.sorted = undefined;
     e.stats = undefined;
+    e.turn = undefined;
   }
 
   function base(sessionId) {
@@ -363,7 +410,7 @@ M.newStore = function newStore(ctx) {
   store.changed = changed;
 
   // What a render shows for a session. Never awaits; schedules reads as the session's messages move.
-  // Returns [stats, turnTps] (the Luau returned two values).
+  // Returns [stats, turn] where turn is the newest settled turn summary, or undefined.
   store.get = function get(serverId, sessionId, messagesVersion) {
     const key = serverId + "\n" + sessionId;
     let e = entries[key];
@@ -395,9 +442,9 @@ M.newStore = function newStore(ctx) {
       });
       e.sorted = list;
       e.stats = M.derive(list);
-      e.turnTps = M.turnTps(list);
+      e.turn = M.turnSummary(list);
     }
-    return [e.stats, e.turnTps];
+    return [e.stats, e.turn];
   };
 
   return store;

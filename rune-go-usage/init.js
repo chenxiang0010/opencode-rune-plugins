@@ -14,6 +14,7 @@ const Limits = require("./limits");
 const SS = require("./sessionstats");
 const util = require("./util");
 const Report = require("./report");
+const CompactLatch = require("./compactlatch");
 
 const CHIP_TEXT = Object.freeze({ size: 12, color: "text-muted", tabular: true, noWrap: true });
 const ROW_LABEL = Object.freeze({ size: 12, color: "text-weak" });
@@ -46,24 +47,30 @@ module.exports = plugin.defineWindow((ctx) => {
   const store = ctx.GetService("Store");
   const server = ctx.GetService("Server");
 
-  // What the header chip and the bottom strip show; the defaults are what Desktop's version showed.
-  const display = store.Value("displayPreferences", { chip: "remaining", sidebar: "remaining", number: "monthly" });
+  // What the header chip and the sidebar block show; the defaults are what Desktop's version showed.
+  // Visibility switches are read with `model.prefShown`, so a store saved before they existed keeps them on.
+  const display = store.Value("displayPreferences", {
+    chip: "remaining",
+    sidebar: "remaining",
+    number: "monthly",
+    showStatsChip: true,
+    showQuotaChip: true,
+    showQuotaTitlebar: true,
+  });
   // A store of its own: `sidebarPreferences` held the bottom strip's switch, a surface this panel no
   // longer has, and an explicit false there would hide the new block.
   const bottomPrefs = store.Value("sidebarQuota", { showQuota: true });
 
   const limits = Limits.new(ctx);
   const statsStore = SS.newStore(ctx);
-  // Contract numbers are not capabilities: official Rune 1.15 reports 1.15 but lacks the fork's
-  // Layout.OpenSession. Use it as the fork signal for fork-only services and slots.
+  // Contract numbers are not capabilities: the fork keeps `Layout.OpenSession` as its signal for
+  // fork-only fields (`PopoverSpec.surface` and `TitlebarItemView.variant`).
   let forkHost = false;
   try {
     forkHost = typeof layout.OpenSession === "function";
   } catch (err) {
     forkHost = false;
   }
-  const version = /^(\d+)\.(\d+)/.exec(String(ctx.contract));
-  const has114 = version !== null && Number(version[1]) === 1 && Number(version[2]) >= 14;
   // A plugin popover is bare unless `PopoverSpec.surface` asks for the host's card, and official Rune
   // has no such field: its popovers draw no frame at all. There the plugin draws the app's card
   // itself; the fork asks the host, so the glass and the elevation stay the app's.
@@ -73,16 +80,22 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     return ui.box({ radius: 12, border: "border-weak", fill: "surface-1", shadow: "floating" }, [content]);
   }
-  // The sidebar quota block exists only where the host has sidebar.footer (fork) or the 1.13
-  // bottom strip. Official 1.15 has neither, so its settings are not shown at all.
-  const hasQuotaStrip = forkHost || !has114;
-  const report = Report.new(ctx, { fmt: f, limits: limits, display: display, bottom: bottomPrefs, showBottom: hasQuotaStrip });
-
   // A calm clock for the reset countdowns: one redraw every 30 seconds, stopped as the plugin goes away.
   const clock = ctx.CreateSignal();
+  // Holds the header chips compact briefly so a narrow window cannot flip them back and forth. Its redraw
+  // rides the clock signal, which both header chips read.
+  const compactLatch = CompactLatch.createCompactLatch({
+    now: () => Date.now(),
+    schedule: setTimeout,
+    cancel: clearTimeout,
+    onChange: () => {
+      clock.Fire();
+    },
+  });
   let disposed = false;
   ctx.Disposing.Connect(() => {
     disposed = true;
+    compactLatch.dispose();
   });
   task.spawn(async () => {
     while (!disposed) {
@@ -93,8 +106,26 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   });
 
+  // Official 1.22 has the sidebar.footer slot. If a host rejects the contribution, the sidebar
+  // quota settings stay hidden instead of breaking the rest of the plugin.
+  let hasQuotaStrip = false;
+  try {
+    ctx.AddSlot({ id: "sidebar", at: "sidebar.footer", render: renderSidebarQuota });
+    hasQuotaStrip = true;
+  } catch (err) {
+    hasQuotaStrip = false;
+  }
+  const report = Report.new(ctx, { fmt: f, limits: limits, display: display, bottom: bottomPrefs, showBottom: hasQuotaStrip });
+
   function openReport() {
     layout.OpenSettings("report");
+  }
+
+  function refreshQuota() {
+    const dir = routedDir() ?? "";
+    task.spawn(async () => {
+      await limits.refresh(dir);
+    });
   }
 
   function routedDir() {
@@ -105,7 +136,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // -------------------------------------------------------------------------------------------------------------
   // Session statistics chip
 
-  // Returns [stats, turnTps].
+  // Returns [stats, turn] where turn is the newest settled assistant turn summary.
   function statsFor(sessionId) {
     const s = sessions.Get(sessionId);
     if (!s) {
@@ -119,33 +150,67 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function renderStatsChip(view, props) {
+    const _ = statsStore.changed.Version() + clock.Version() + display.Version();
+    if (!model.prefShown(display.Get(), "showStatsChip")) {
+      return undefined;
+    }
     const sessionId = props.sessionId;
     if (!sessionId) {
       return undefined;
     }
-    const [stats, turnTps] = statsFor(sessionId);
-    const _ = statsStore.changed.Version();
+    const [stats, turn] = statsFor(sessionId);
     if (!stats || stats.steps === 0) {
       return undefined;
     }
-    const speed = turnTps ?? SS.sessionTps(stats);
+    const compact = compactLatch.resolve("stats:" + sessionId, props.compact === true);
+    const recent = turn ? turn.recentTps ?? turn.turnTps : undefined;
+    const shown = recent !== undefined ? recent : SS.sessionTps(stats);
     const counts = countsText(stats);
     const key = "gu-stats-" + sessionId;
-    const label = speed !== undefined ? counts + " · " + f.tps(speed) : counts;
+    const label = shown !== undefined ? counts + " · " + f.tps(shown) : counts;
+    const helpLines = [label];
+    if (turn) {
+      helpLines.push(f.t("stats.recent") + ": " + f.tps(turn.recentTps));
+      helpLines.push(f.t("stats.turnAvg") + ": " + f.tps(turn.turnTps));
+      helpLines.push(f.t("stats.turnOutput") + ": " + f.t("stats.tokens", { tokens: f.compact(turn.outputTokens) }));
+      helpLines.push(f.t("stats.peak") + ": " + f.tps(turn.peakTps));
+    }
+    // The icon always leads: a one-step turn has no speed history, and a tiny chart in the header read as noise.
+    const children = [ui.icon("gauge", { color: "icon-weak" })];
+    if (!compact) {
+      // "999.9 tok/s" at size 12 tabular is about 11 * 7 pt: a minimum-width end-aligned slot keeps the
+      // chip from changing width as the value ticks, and still grows for a longer figure instead of running
+      // over the icon.
+      children.push(
+        shown !== undefined
+          ? ui.row({ minW: 77, shrink: false, justify: "end", align: "center" }, [
+              ui.text(f.tps(shown), CHIP_TEXT, { color: "text-muted", textAlign: "end" }),
+            ])
+          : ui.text(counts, CHIP_TEXT, { color: "text-muted" }),
+      );
+    }
     // The slot's root element takes the slot's own id, so the anchor (keyed) element sits inside a wrapper.
     return ui.row({ align: "center" }, [
-      ui.button({
-        key: key,
-        icon: "window-analytics",
-        text: props.compact ? undefined : speed !== undefined ? f.tps(speed) : counts,
-        variant: "ghost-muted",
-        size: "small",
-        label: label,
-        help: label,
-        onPress: () => {
-          popover.Toggle({ id: "stats", anchorKey: key, triggerKey: key, side: "bottom", align: "end", data: { sessionId: sessionId } });
+      ui.row(
+        {
+          key: key,
+          gap: 6,
+          px: 8,
+          h: 28,
+          radius: 6,
+          align: "center",
+          hover: "surface-hover",
+          press: "surface-press",
+          role: "button",
+          focusable: true,
+          label: label,
+          help: helpLines.join("\n"),
+          onPress: () => {
+            popover.Toggle({ id: "stats", anchorKey: key, triggerKey: key, side: "bottom", align: "end", data: { sessionId: sessionId } });
+          },
         },
-      }),
+        children,
+      ),
     ]);
   }
 
@@ -158,9 +223,44 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  // The statistics on their own, without a card: the popover frames them and the side panel sets them
-  // under its own "This session" heading.
-  function statsContent(stats, turnTps, withTitle, hideCounts) {
+  function metricCell(key, label, value) {
+    return ui.col({ key: key, gap: 3, grow: 1, minW: 0 }, [
+      ui.text(label, { size: 11, color: "text-weak", truncate: true }),
+      ui.text(value, { size: 12, weight: "semibold", color: "text-strong", tabular: true, noWrap: true }),
+    ]);
+  }
+
+  // The newest settled turn as one integrated block (no card of its own; the popover is the card): a small
+  // "Recent speed" label with the icon, the figure large, the per-step chart beside it, then the turn's
+  // average, output and peak in three columns.
+  function turnHero(turn) {
+    // A chart needs a shape: under five points it is a bare diagonal, so the figure stands alone instead.
+    const trend = turn.trendSpeeds && turn.trendSpeeds.length >= 5 ? turn.trendSpeeds : undefined;
+    const spark = trend ? sparkline(trend, 120, 36, "gu-spark", f.t("stats.recent")) : undefined;
+    const figure = ui.col({ gap: 2, grow: 1, minW: 0 }, [
+      ui.row({ gap: 6, align: "center" }, [
+        ui.icon("gauge", { color: "icon-weak" }),
+        ui.text(f.t("stats.recent"), { size: 12, color: "text-weak", truncate: true }),
+      ]),
+      ui.row({ gap: 6, align: "end" }, [
+        ui.text(f.decimal(turn.recentTps, 1), { size: 30, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, lineHeight: 34 }),
+        ui.text(f.t("stats.tpsUnit"), { size: 13, color: "text-weak", pb: 5 }),
+      ]),
+    ]);
+    return ui.col({ key: "gu-turn", gap: 12 }, [
+      ui.row({ gap: 12, align: "end" }, spark !== undefined ? [figure, spark] : [figure]),
+      ui.row({ gap: 12, align: "start" }, [
+        metricCell("turn-avg", f.t("stats.avgShort"), f.tps(turn.turnTps)),
+        metricCell("turn-output", f.t("stats.outputShort"), f.t("stats.tokens", { tokens: f.compact(turn.outputTokens) })),
+        metricCell("turn-peak", f.t("stats.peak"), f.tps(turn.peakTps)),
+      ]),
+    ]);
+  }
+
+  // The statistics on their own: the popover frames them and the side panel sets them under its own
+  // "This session" heading. With a settled turn the hero leads (its label names the block); without one a
+  // quiet title does. The session totals follow as plain label/value rows.
+  function statsContent(stats, turn, withTitle) {
     const rows = [];
     if (stats.llmMs > 0) {
       rows.push(detailRow(f.t("stats.llm"), SS.formatDuration(stats.llmMs)));
@@ -169,33 +269,27 @@ module.exports = plugin.defineWindow((ctx) => {
       rows.push(detailRow(f.t("stats.tool"), SS.formatDuration(stats.toolMs)));
     }
     if (stats.ttftSteps > 0) {
-      rows.push(detailRow(f.t("stats.ttft"), SS.formatDuration(stats.ttftMs / stats.ttftSteps)));
-    }
-    if (turnTps !== undefined) {
-      rows.push(detailRow(f.t("stats.tpsTurn"), f.tps(turnTps)));
+      rows.push(detailRow(f.t("stats.ttftShort"), SS.formatDuration(stats.ttftMs / stats.ttftSteps)));
     }
     const sessionTps = SS.sessionTps(stats);
     if (sessionTps !== undefined) {
-      rows.push(detailRow(f.t("stats.tps"), f.tps(sessionTps)));
+      rows.push(detailRow(f.t("stats.tpsShort"), f.tps(sessionTps)));
     }
+    rows.push(detailRow(f.t("stats.turnsSteps"), f.t("stats.turnsStepsValue", { turns: stats.turns, steps: stats.steps })));
     const children = [];
-    if (withTitle) {
+    if (turn) {
+      children.push(turnHero(turn));
+      children.push(ui.divider());
+    } else if (withTitle) {
       children.push(
         ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, [
-          ui.icon("window-analytics", { color: "icon-weak" }),
-          ui.text(f.t("stats.title"), { size: 13, weight: "semibold", color: "text-strong", truncate: true }),
+          ui.icon("gauge", { color: "icon-weak" }),
+          ui.text(f.t("stats.title"), { size: 12, color: "text-weak", truncate: true }),
         ]),
       );
     }
-    // The counts keep their own line: beside the title they pushed it out of the popover and off the panel.
-    if (!hideCounts) {
-      children.push(ui.text(countsText(stats), { size: 11, color: "text-weak", tabular: true }));
-    }
-    if (withTitle) {
-      children.push(ui.divider());
-    }
     children.push(ui.col({ gap: 6 }, rows));
-    return ui.col({ gap: withTitle ? 8 : 10 }, children);
+    return ui.col({ gap: 12 }, children);
   }
 
   function renderStatsPopover(_view, props) {
@@ -203,12 +297,12 @@ module.exports = plugin.defineWindow((ctx) => {
     if (typeof sessionId !== "string") {
       return undefined;
     }
-    const [stats, turnTps] = statsFor(sessionId);
+    const [stats, turn] = statsFor(sessionId);
     const _ = statsStore.changed.Version();
     if (!stats) {
       return popoverCard(ui.col({ pad: 12 }, [ui.shimmer(f.t("stats.title"), ROW_LABEL)]));
     }
-    return popoverCard(ui.col({ pad: 12 }, [statsContent(stats, turnTps, true)]));
+    return popoverCard(ui.col({ pad: 14 }, [statsContent(stats, turn, true)]));
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -305,7 +399,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const svg = parts.join("");
     let id = ringCache[svg];
     if (id === undefined) {
-      if (ringCount >= 48) {
+      if (ringCount >= 24) {
         for (const old of Object.values(ringCache)) {
           images.Release(old);
         }
@@ -323,14 +417,76 @@ module.exports = plugin.defineWindow((ctx) => {
     return id;
   }
 
+  // Per-step speed sparkline for the session card and the header chip, drawn by the host's chart
+  // (`ui.chart kind: "sparkline"`). Non-positive samples are still dropped; with none there is no chart.
+  function sparkline(speeds, width, height, key, label) {
+    const values = [];
+    if (Array.isArray(speeds)) {
+      for (const v of speeds) {
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          values.push(v);
+        }
+      }
+    }
+    if (values.length < 2) {
+      return undefined;
+    }
+    const props = {
+      kind: "sparkline",
+      series: [{ values: values, color: "text-base" }],
+      w: width,
+      h: height,
+      height: height,
+      shrink: false,
+      label: label,
+    };
+    if (key !== undefined) {
+      props.key = key;
+    }
+    return ui.chart(props);
+  }
+
   function renderQuotaChip(view, props) {
+    const _ = display.Version();
+    if (!model.prefShown(display.Get(), "showQuotaChip")) {
+      return undefined;
+    }
+    const compact = compactLatch.resolve("quota:" + (props.sessionId ?? ""), props.compact === true);
+    return renderQuotaChipView(view, props, compact);
+  }
+
+  function renderQuotaChipView(view, props, compact, placeholder) {
     const entry = limits.want(props.directory ?? routedDir(), Limits.SLOW);
     const _ = limits.changed.Version() + clock.Version() + display.Version();
     const now = system.Now();
     const windows = model.viewWindows(entry.info, now);
     const [short, month] = model.chipReadings(windows);
     if (!short) {
-      return undefined;
+      if (!placeholder) {
+        return undefined;
+      }
+      // An empty track while the first reading loads (or after a failed one): the titlebar keeps its
+      // pill mounted, so the reading shows as soon as it lands.
+      const empty = ringImage(0, 0, undefined);
+      return ui.row({ align: "center" }, [
+        ui.row(
+          {
+            key: "gu-quota-" + (props.sessionId ?? ""),
+            px: 8,
+            h: 28,
+            radius: 6,
+            align: "center",
+            role: "button",
+            label: f.t("chip.title"),
+            help: entry.error !== undefined ? f.t("error.title") : f.t("chip.title"),
+          },
+          [
+            empty !== undefined && empty !== null
+              ? ui.image({ image: empty, w: 16, h: 16 })
+              : ui.progressCircle({ percentage: 0, size: 16, strokeWidth: 2 }),
+          ],
+        ),
+      ]);
     }
     const prefs = display.Get();
     const mode = prefs.chip ?? "remaining";
@@ -360,7 +516,7 @@ module.exports = plugin.defineWindow((ctx) => {
             progress: model.levelColor(short.level),
           }),
     ];
-    if (!props.compact) {
+    if (!compact) {
       children.push(
         ui.text(text, CHIP_TEXT, { color: level >= 2 ? "status-danger" : level === 1 ? "status-warning" : "text-muted" }),
       );
@@ -406,14 +562,7 @@ module.exports = plugin.defineWindow((ctx) => {
               color: w.level >= 2 ? "status-danger" : w.level === 1 ? "status-warning" : "text-strong",
             }),
           ]),
-          ui.progressBar({
-            key: "gu-chip-bar-" + w.key,
-            w: "full",
-            value: shown,
-            max: 100,
-            tone: w.level >= 2 ? "danger" : w.level === 1 ? "warning" : "accent",
-            height: 4,
-          }),
+          ui.progressBar({ w: "full", value: Math.max(shown, 0), max: 100, tone: model.levelTone(w.level), height: 4 }),
           ui.row({ justify: "between", gap: 16 }, [
             ui.text(f.t("pace." + w.pace), { size: 11, color: "text-weaker" }),
             ui.text(resetText(w.resetsAt, now), { size: 11, color: "text-weaker" }),
@@ -457,17 +606,17 @@ module.exports = plugin.defineWindow((ctx) => {
   // -------------------------------------------------------------------------------------------------------------
   // Sidebar quota (Desktop's sidebar block above the footer)
 
-  // Contract 1.14 (our Rune build) adds the `sidebar.footer` slot and the `icon` titlebar variant.
+  // Official 1.22 has the `sidebar.footer` slot; its props carry the workspace folder.
 
   // Desktop's sidebar quota (sidebar.tsx): a heading with what the numbers mean, then one line per window, the
   // tightest window's reset beside its number. Above the sidebar's footer, where Desktop mounted it.
-  function renderSidebarQuota(view, _props) {
+  function renderSidebarQuota(view, props) {
     const _ = limits.changed.Version() + clock.Version() + display.Version() + bottomPrefs.Version();
     // Shown unless the user turned it off: an older store that never held the key keeps its default.
     if (bottomPrefs.Get().showQuota === false) {
       return undefined;
     }
-    const entry = limits.want(routedDir(), Limits.SLOW);
+    const entry = limits.want(props.directory ?? routedDir(), Limits.SLOW);
     const now = system.Now();
     const windows = model.viewWindows(entry.info, now);
     if (windows.length === 0) {
@@ -539,24 +688,41 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddSlot({ id: "stats", at: "session.header", order: -20, render: renderStatsChip });
   ctx.AddSlot({ id: "quota", at: "session.header", order: -10, render: renderQuotaChip });
-  // Desktop's sidebar quota lives above the sidebar's footer (`sidebar.tsx` mounts it before
-  // `vertical-tabs-footer`). `sidebar.footer` is fork-only; the official 1.15 has neither that
-  // slot nor a sidebar quota, so it registers nothing and hides the related settings. Only the
-  // 1.13 fallback still uses the bottom strip.
-  if (forkHost) {
-    let addedFooter = true;
-    try {
-      ctx.AddSlot({ id: "sidebar", at: "sidebar.footer", render: renderSidebarQuota });
-    } catch (err) {
-      addedFooter = false;
-    }
-    if (!addedFooter) {
-      ctx.AddSlot({ id: "sidebar", at: "window.bottom", render: renderSidebarQuota });
-    }
-  } else if (!has114) {
-    ctx.AddSlot({ id: "sidebar", at: "window.bottom", render: renderSidebarQuota });
+  // The compact quota pill at the titlebar's end stays visible outside a session too. Reuses the
+  // header chip render in its compact form, using the slot's workspace folder, and follows its own
+  // visibility switch instead of the session-header quota chip's.
+  ctx.AddSlot({
+    id: "quota-titlebar",
+    at: "titlebar.end",
+    render: (view, props) => {
+      const _ = display.Version();
+      if (!model.prefShown(display.Get(), "showQuotaTitlebar")) {
+        return undefined;
+      }
+      return renderQuotaChipView(view, { directory: props.directory, sessionId: props.sessionId }, true, true);
+    },
+  });
+  // Rune caches the whole titlebar as one region and rebuilds it only when its inputs change: the
+  // theme, zoom, the sidebar opening or closing, and what the titlebar items of plugins read in
+  // `show`. What a `titlebar.end` slot reads is not among them, so the pill drawn at start (before
+  // the first reading) stayed until the sidebar was toggled. This item is never shown: its `show`
+  // reads what the pill reads, which puts those signals among the titlebar's inputs, so a new
+  // reading rebuilds the titlebar and the slot with it. `alwaysInTitlebar` keeps it a titlebar
+  // input in the sidebar layout too.
+  try {
+    ctx.AddTitlebarItem({
+      id: "quota-refresh",
+      alwaysInTitlebar: true,
+      show: () => {
+        const _ = limits.changed.Version() + clock.Version() + display.Version();
+        limits.want(routedDir(), Limits.SLOW);
+        return undefined;
+      },
+    });
+  } catch (err) {
+    // Host without titlebar items: the pill still shows after the titlebar's next rebuild.
   }
-  const statsSpec = { id: "stats", title: f.t("stats.title"), width: 300, render: renderStatsPopover };
+  const statsSpec = { id: "stats", title: f.t("stats.title"), width: 320, render: renderStatsPopover };
   const quotaSpec = { id: "quota", title: f.t("chip.title"), width: 300, render: renderQuotaPopover };
   if (forkHost) {
     // The app's popover card and material, as Desktop's Popover draws them. Fork-only: official
@@ -594,12 +760,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "refresh",
     title: f.t("command.refresh"),
     keywords: "opencode go usage limits quota refresh uso limites cuota actualizar",
-    run: () => {
-      const dir = routedDir() ?? "";
-      task.spawn(async () => {
-        await limits.refresh(dir);
-      });
-    },
+    run: refreshQuota,
   });
   if (forkHost) {
     // Fork only: Rune draws this as a round icon at the foot of the left sidebar. The
@@ -608,13 +769,51 @@ module.exports = plugin.defineWindow((ctx) => {
       id: "usage",
       show: () => {
         const item = { label: f.t("report.nav"), title: f.t("command.report"), icon: "usage" };
-        if (has114) {
-          item.variant = "icon";
-        }
+        item.variant = "icon";
         return item;
       },
       run: openReport,
     });
+  }
+  // Session row menu: open the usage panel for that session.
+  try {
+    ctx.AddMenuItem({
+      menu: "session.row",
+      id: "session-usage",
+      order: 40,
+      title: f.t("menu.sessionUsage"),
+      icon: "usage",
+      run: (sessionId) => {
+        layout.OpenPanel("usage", { sessionId: sessionId });
+      },
+    });
+  } catch (err) {
+    // Host without the session.row menu.
+  }
+  // Composer "+" menu: reuse the report and quota refresh actions.
+  try {
+    ctx.AddMenuItem({
+      menu: "composer.add",
+      id: "composer-report",
+      order: 40,
+      title: f.t("menu.usageReport"),
+      icon: "usage",
+      run: openReport,
+    });
+  } catch (err) {
+    // Host without the composer.add menu.
+  }
+  try {
+    ctx.AddMenuItem({
+      menu: "composer.add",
+      id: "composer-refresh-quota",
+      order: 41,
+      title: f.t("menu.refreshQuota"),
+      icon: "refresh",
+      run: refreshQuota,
+    });
+  } catch (err) {
+    // Host without the composer.add menu.
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -781,7 +980,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // 本会话的用量与统计：Token 构成、模型分布、费用和耗时；全局用量在设置页的用量报告里
-  function sessionUsageContent(stats, turnTps) {
+  function sessionUsageContent(stats, turn) {
     const t = stats.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
     const fresh = (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0);
     const tiles = ui.col({ gap: 10 }, [
@@ -799,7 +998,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (models) {
       children.push(models);
     }
-    children.push(statsContent(stats, turnTps, false, true));
+    children.push(statsContent(stats, turn, false));
     return ui.col({ w: "full", gap: 14 }, children);
   }
 
@@ -861,13 +1060,13 @@ module.exports = plugin.defineWindow((ctx) => {
     ];
     if (props.sessionId) {
       // 本会话统计：放在限额下面，不再重复设置页里已有的全局用量
-      const [sessionStats, turnTps] = statsFor(props.sessionId);
+      const [sessionStats, turn] = statsFor(props.sessionId);
       const _ = statsStore.changed.Version();
       children.push(ui.divider());
       children.push(
         panelSection(
           f.t("section.session"),
-          sessionStats ? sessionUsageContent(sessionStats, turnTps) : ui.shimmer(f.t("stats.title"), ROW_LABEL),
+          sessionStats ? sessionUsageContent(sessionStats, turn) : ui.shimmer(f.t("stats.title"), ROW_LABEL),
         ),
       );
     }

@@ -5,6 +5,15 @@
   "titlebar.label": "Tasks",
   "titlebar.running": "Tasks · {{count}}",
   "titlebar.title": "Open the task graph",
+  "titlebar.badge": "{{running}} running / {{failed}} failed",
+  "composer.strip.help": "Open the task graph",
+  "composer.summarize": "Summarize subagents",
+  "mention.label": "Subagents",
+  "summary.heading.one": "Subagent summary ({{count}} finished):",
+  "summary.heading.other": "Subagent summary ({{count}} finished):",
+  "summary.item": "- {{title}} ({{agent}} · {{state}})",
+  "summary.prompt": "  Prompt: {{text}}",
+  "summary.result": "  Result: {{text}}",
   "command.open": "Open task graph",
   "command.description": "Live subagent graph: every subagent's state, newest reply and activity",
   "command.settings": "Task graph settings",
@@ -82,5 +91,10 @@
   "settings.autoOpen": "Open Tasks when a subagent starts",
   "settings.autoOpen.description": "When the conversation on screen launches a new subagent, show the Tasks tab in the side panel. A tab you are reading there stays put.",
   "settings.narrowNoAutoOpen": "Don't open on narrow windows",
-  "settings.narrowNoAutoOpen.description": "In a narrow window the side panel covers the conversation, so Tasks never opens by itself there (you can still open it)."
+  "settings.narrowNoAutoOpen.description": "In a narrow window the side panel covers the conversation, so Tasks never opens by itself there (you can still open it).",
+  "settings.section.placement": "On screen",
+  "settings.composerStrip": "Show the subagent strip above the composer",
+  "settings.composerStrip.description": "A compact strip with how many subagents the session has and how many are running; press it to open Tasks.",
+  "settings.titlebarBadge": "Show the subagent counter in the title bar",
+  "settings.titlebarBadge.description": "A badge with how many subagents are running or failed; press it to open Tasks."
 }

@@ -5,6 +5,15 @@
   "titlebar.label": "Tareas",
   "titlebar.running": "Tareas · {{count}}",
   "titlebar.title": "Abrir el grafo de tareas",
+  "titlebar.badge": "{{running}} en curso / {{failed}} fallidos",
+  "composer.strip.help": "Abrir el grafo de tareas",
+  "composer.summarize": "Resumir subagentes",
+  "mention.label": "Subagentes",
+  "summary.heading.one": "Resumen de subagentes ({{count}} terminado):",
+  "summary.heading.other": "Resumen de subagentes ({{count}} terminados):",
+  "summary.item": "- {{title}} ({{agent}} · {{state}})",
+  "summary.prompt": "  Prompt: {{text}}",
+  "summary.result": "  Resultado: {{text}}",
   "command.open": "Abrir grafo de tareas",
   "command.description": "Grafo de subagentes en vivo: estado, última respuesta y actividad de cada uno",
   "command.settings": "Ajustes del grafo de tareas",
@@ -82,5 +91,10 @@
   "settings.autoOpen": "Abrir Tareas cuando empieza un subagente",
   "settings.autoOpen.description": "Cuando la conversación que ves lanza un subagente nuevo, muestra la pestaña Tareas en el panel lateral. Si estás leyendo otra pestaña ahí, no te la quita.",
   "settings.narrowNoAutoOpen": "No abrir en ventanas estrechas",
-  "settings.narrowNoAutoOpen.description": "En una ventana estrecha el panel tapa la conversación, así que Tareas nunca se abre sola ahí (puedes abrirla a mano)."
+  "settings.narrowNoAutoOpen.description": "En una ventana estrecha el panel tapa la conversación, así que Tareas nunca se abre sola ahí (puedes abrirla a mano).",
+  "settings.section.placement": "En pantalla",
+  "settings.composerStrip": "Mostrar la tira de subagentes encima del composer",
+  "settings.composerStrip.description": "Una tira compacta con cuántos subagentes tiene la sesión y cuántos están en curso; púlsala para abrir Tareas.",
+  "settings.titlebarBadge": "Mostrar el contador de subagentes en la barra de título",
+  "settings.titlebarBadge.description": "Una insignia con cuántos subagentes están en curso o fallidos; púlsala para abrir Tareas."
 }

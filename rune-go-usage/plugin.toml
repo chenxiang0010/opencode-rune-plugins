@@ -2,14 +2,14 @@
 id = "go-usage"
 name = "Go usage+"
 version = "0.0.1"
-# Targets contract 1.22; fork-only slots such as sidebar.footer are still probed at runtime.
+# 1.22: sidebar.footer, titlebar.end, the contextual menus, ui.progressBar/ui.chart and the plugin data file API.
 contract = "1.22"
 entry = "init.js"
 # Rune 1.1.1 default-denies privileged host capabilities. Http (Console usage export) needs
 # network; Process (PowerShell DPAPI for the stored Console key) needs process. Server reads,
 # stores and UI services need none.
 capabilities = ["network", "process"]
-description = "Session statistics and a Go quota chip in the session header, and a usage report with charts, the Console export and display options."
+description = "Session speed card and a Go quota chip in the session header, a sidebar quota block and titlebar pill, and a usage report with charts, CSV export, the Console export and display options."
 homepage = "https://github.com/anak1n-twelf/opencode-rune-usage"
 
 [[stores]]
