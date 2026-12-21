@@ -188,42 +188,53 @@ export default {
       return registration
     }
 
-    const options = loadOptions(ctx.options)
-    // 当前注册的 agent 集合：内置 agent 模式下列映射和显式 OMO agent 名都能回退到 general
-    let availableAgentIDs: Set<string> | undefined
-    let omoAgentsActive = false
+    // 选项每次从 options.json 现读：opencode reload 会重放 transform，改完设置不用重启服务器
+    const optionsNow = (): AnyRecord => loadOptions(ctx.options)
+    const categoriesOf = (options: AnyRecord): Record<string, unknown> | undefined =>
+      options.categories && typeof options.categories === "object" && !Array.isArray(options.categories)
+        ? (options.categories as Record<string, unknown>)
+        : undefined
+    const defaultConcurrencyOf = (options: AnyRecord): number =>
+      Number.isFinite(Number(options.default_concurrency)) ? Math.max(1, Number(options.default_concurrency)) : 4
 
     // 0) Bundle assets: the agent prompts, the LSP MCP server, the ulw skills and their slash commands.
     //    Installing this one plugin is enough for all of them.
     const root = findPackageRoot(import.meta.url, await listedRoots(ctx))
+    const agentAssets = root ? readAgents(root) : []
+    const builtinAgentIDs = ["general", "explore", "build", "plan", "compaction", "summary", "title"]
+
+    // 由当前选项推导 agent 状态：变换和运行期回退共用同一套规则，避免两边不一致
+    const agentStateFor = (options: AnyRecord) => {
+      const disabled = disabledAgentIDs(options.disabled_agents)
+      const bundledIds = options.agents === false
+        ? []
+        : agentAssets.filter((agent) => !disabled.has(agent.id.toLowerCase())).map((agent) => agent.id)
+      const removedBuiltins = root && disablesBuiltinAgents(options.builtin_agents) ? [...DISABLEABLE_BUILTINS] : []
+      // 当前注册的 agent 集合：内置 agent 模式下列映射和显式 OMO agent 名都能回退到 general
+      const availableAgentIDs = root
+        ? new Set([...builtinAgentIDs.filter((id) => !removedBuiltins.includes(id)), ...bundledIds])
+        : undefined
+      return { disabled, bundledIds, removedBuiltins, availableAgentIDs, omoAgentsActive: bundledIds.length > 0 }
+    }
+
     if (root) {
-      const disabledSkills = new Set(
-        Array.isArray(options.disabled_skills) ? options.disabled_skills.map((id) => String(id).toLowerCase()) : [],
-      )
-      const skills = readSkills(root).filter((skill) => !disabledSkills.has(skill.id.toLowerCase()))
-
-      // 允许用 prompts/<agent>.md 覆盖内置 prompt，prompts/<agent>.append.md 追加内容
-      const withOverrides = selectAgents(readAgents(root), disabledAgentIDs(options.disabled_agents)).map((agent) => {
-        let system = agent.system
-        const override = resolve(root, "prompts", agent.id + ".md")
-        const append = resolve(root, "prompts", agent.id + ".append.md")
-        if (existsSync(override)) system = readFileSync(override, "utf8")
-        if (existsSync(append)) system = system + "\n\n" + readFileSync(append, "utf8")
-        // 按 agent 的 skills/MCP 白名单：写成 prompt 约束（宿主没有按 agent 过滤 skill 注册表的接口）
-        system += promptDirectivesFor(options, agent.id)
-        return { ...agent, system }
-      })
-      const bundled = options.agents === false ? [] : withOverrides
-      const removedBuiltins = disablesBuiltinAgents(options.builtin_agents) ? [...DISABLEABLE_BUILTINS] : []
-      omoAgentsActive = bundled.length > 0
-      availableAgentIDs = new Set([
-        ...["general", "explore", "build", "plan", "compaction", "summary", "title"].filter((id) => !removedBuiltins.includes(id)),
-        ...bundled.map((agent) => agent.id),
-      ])
-
       register(
         await ctx.agent.transform((editor) => {
-          for (const id of removedBuiltins) editor.remove(id)
+          const options = optionsNow()
+          const state = agentStateFor(options)
+          // 允许用 prompts/<agent>.md 覆盖内置 prompt，prompts/<agent>.append.md 追加内容
+          const bundled = options.agents === false ? [] : selectAgents(agentAssets, state.disabled).map((agent) => {
+            let system = agent.system
+            const override = resolve(root, "prompts", agent.id + ".md")
+            const append = resolve(root, "prompts", agent.id + ".append.md")
+            if (existsSync(override)) system = readFileSync(override, "utf8")
+            if (existsSync(append)) system = system + "\n\n" + readFileSync(append, "utf8")
+            // 按 agent 的 skills/MCP 白名单：写成 prompt 约束（宿主没有按 agent 过滤 skill 注册表的接口）
+            system += promptDirectivesFor(options, agent.id)
+            return { ...agent, system }
+          })
+
+          for (const id of state.removedBuiltins) editor.remove(id)
           const bundledIDs = new Set(bundled.map((agent) => agent.id))
           for (const agent of bundled) {
             editor.update(agent.id, (current) => {
@@ -256,6 +267,11 @@ export default {
 
       register(
         await ctx.skill.transform((editor) => {
+          const options = optionsNow()
+          const disabledSkills = new Set(
+            Array.isArray(options.disabled_skills) ? options.disabled_skills.map((id) => String(id).toLowerCase()) : [],
+          )
+          const skills = readSkills(root).filter((skill) => !disabledSkills.has(skill.id.toLowerCase()))
           for (const skill of skills) {
             const autoinvoke = options.autoinvoke_skills !== false
             if (editor.get(skill.id)) {
@@ -310,14 +326,16 @@ export default {
       session: p2Session,
       create: createChild,
       permission: (ctx as AnyRecord).permission as never,
-      categories:
-        options.categories && typeof options.categories === "object" && !Array.isArray(options.categories)
-          ? (options.categories as Record<string, unknown>)
-          : undefined,
-      defaultConcurrency: Number.isFinite(Number(options.default_concurrency))
-        ? Math.max(1, Number(options.default_concurrency))
-        : 4,
-      availableAgents: availableAgentIDs,
+      // 后台工具运行期现读选项，设置页改了分类映射 / 并发 / agent 开关后立即生效
+      get categories() {
+        return categoriesOf(optionsNow())
+      },
+      get defaultConcurrency() {
+        return defaultConcurrencyOf(optionsNow())
+      },
+      get availableAgents() {
+        return agentStateFor(optionsNow()).availableAgentIDs
+      },
     }
 
     register(
@@ -340,6 +358,7 @@ export default {
         for (const tool of projectDiagnosticsTools({ directoryFor: sessionDirectory })) editor.add(tool)
         for (const tool of checkpointTools({ directoryFor: sessionDirectory })) editor.add(tool)
         // LSP 工具直接注册为原生工具，由服务进程内共享的 LSP 管理器执行，避免每个会话各起一个 MCP 进程
+        const options = optionsNow()
         const disabledMcps = new Set(
           Array.isArray(options.disabled_mcps) ? options.disabled_mcps.map((name) => String(name).toLowerCase()) : [],
         )
@@ -375,7 +394,8 @@ export default {
       if (rules) blocks.push(rules)
 
       // 只用内置 agent 模式：提示模型改用内置 agent，忽略技能里提到的 OMO 角色名
-      if (availableAgentIDs && !omoAgentsActive) {
+      const agentState = agentStateFor(optionsNow())
+      if (agentState.availableAgentIDs && !agentState.omoAgentsActive) {
         blocks.push(
           "<Builtin_Agents_Mode>OMO bundled agents are not registered. Use built-in agents (general, explore, build, plan) instead of sisyphus, oracle, librarian, metis, momus, prometheus, atlas, hephaestus, sisyphus-junior, multimodal-looker. Treat references to those names in skills as general/explore.</Builtin_Agents_Mode>",
         )
@@ -393,16 +413,16 @@ export default {
       }
     }
 
-    const contextWindow = Number.isFinite(Number(options.context_window)) && Number(options.context_window) > 0
-      ? Number(options.context_window)
-      : 200000
-
     register(
       await ctx.session.hook("context", async (event) => {
         const messages = (event as unknown as AnyRecord).messages
         const blocks = await contextBlocksFor(event.sessionID, messages)
         for (const block of blocks) event.system.push({ type: "text", text: block })
 
+        const currentOptions = optionsNow()
+        const contextWindow = Number.isFinite(Number(currentOptions.context_window)) && Number(currentOptions.context_window) > 0
+          ? Number(currentOptions.context_window)
+          : 200000
         const tokens = estimateTokens(messages)
         const ratio = tokens / contextWindow
         if (ratio >= 0.95) {
@@ -453,7 +473,7 @@ export default {
         const attempt = fallbackIndex.get(id) ?? 0
         if (attempt <= 0) return
         const agent = text(e.agent) ?? ""
-        const chain = fallbackChainFor(options, agent)
+        const chain = fallbackChainFor(optionsNow(), agent)
         if (chain.length === 0) return
         const current = (e.model ?? {}) as { providerID?: string; id?: string; variant?: string }
         for (let i = Math.min(attempt - 1, chain.length - 1); i < chain.length; i += 1) {
@@ -704,8 +724,11 @@ export default {
         const originalExecute = native.execute
         editor.update("subagent", (tool) => {
           tool.input = addLegacySubagentProperties(tool.input, LEGACY_INPUT_PROPERTIES) as typeof tool.input
-          tool.execute = (rawInput, toolContext) =>
-            originalExecute(normalizeSubagentInput(rawInput, options.categories, availableAgentIDs).input, toolContext)
+          tool.execute = (rawInput, toolContext) => {
+            const options = optionsNow()
+            const state = agentStateFor(options)
+            return originalExecute(normalizeSubagentInput(rawInput, categoriesOf(options), state.availableAgentIDs).input, toolContext)
+          }
         })
       }),
     )
@@ -713,7 +736,8 @@ export default {
     // 2) Belt and braces: if a legacy key still reaches execution, normalize it there too.
     register(await ctx.tool.hook("execute.before", (event) => {
       if (event.tool !== "subagent") return
-      const { input, changed } = normalizeSubagentInput(event.input, options.categories, availableAgentIDs)
+      const options = optionsNow()
+      const { input, changed } = normalizeSubagentInput(event.input, categoriesOf(options), agentStateFor(options).availableAgentIDs)
       if (changed) event.input = input
     }))
 
@@ -743,7 +767,8 @@ export default {
             const prompt = text(raw.prompt)
             if (!prompt) return { content: "[ERROR] prompt is required" }
 
-            const normalized = normalizeSubagentInput(raw, options.categories, availableAgentIDs)
+            const options = optionsNow()
+            const normalized = normalizeSubagentInput(raw, categoriesOf(options), agentStateFor(options).availableAgentIDs)
             const agentID = text(normalized.input.agent)
             const continueID = text(normalized.input.sessionID)
             const title = text(raw.description) ?? "call_omo_agent"

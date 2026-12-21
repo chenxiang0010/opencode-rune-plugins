@@ -15102,35 +15102,37 @@ var index_default = {
       cleanups.push(() => registration.dispose());
       return registration;
     };
-    const options = loadOptions(ctx.options);
-    let availableAgentIDs;
-    let omoAgentsActive = false;
+    const optionsNow = () => loadOptions(ctx.options);
+    const categoriesOf = (options) => options.categories && typeof options.categories === "object" && !Array.isArray(options.categories) ? options.categories : undefined;
+    const defaultConcurrencyOf = (options) => Number.isFinite(Number(options.default_concurrency)) ? Math.max(1, Number(options.default_concurrency)) : 4;
     const root = findPackageRoot(import.meta.url, await listedRoots(ctx));
+    const agentAssets = root ? readAgents(root) : [];
+    const builtinAgentIDs = ["general", "explore", "build", "plan", "compaction", "summary", "title"];
+    const agentStateFor = (options) => {
+      const disabled = disabledAgentIDs(options.disabled_agents);
+      const bundledIds = options.agents === false ? [] : agentAssets.filter((agent) => !disabled.has(agent.id.toLowerCase())).map((agent) => agent.id);
+      const removedBuiltins = root && disablesBuiltinAgents(options.builtin_agents) ? [...DISABLEABLE_BUILTINS] : [];
+      const availableAgentIDs = root ? new Set([...builtinAgentIDs.filter((id) => !removedBuiltins.includes(id)), ...bundledIds]) : undefined;
+      return { disabled, bundledIds, removedBuiltins, availableAgentIDs, omoAgentsActive: bundledIds.length > 0 };
+    };
     if (root) {
-      const disabledSkills = new Set(Array.isArray(options.disabled_skills) ? options.disabled_skills.map((id) => String(id).toLowerCase()) : []);
-      const skills = readSkills(root).filter((skill) => !disabledSkills.has(skill.id.toLowerCase()));
-      const withOverrides = selectAgents(readAgents(root), disabledAgentIDs(options.disabled_agents)).map((agent) => {
-        let system = agent.system;
-        const override = resolve24(root, "prompts", agent.id + ".md");
-        const append = resolve24(root, "prompts", agent.id + ".append.md");
-        if (existsSync25(override))
-          system = readFileSync16(override, "utf8");
-        if (existsSync25(append))
-          system = system + `
+      register(await ctx.agent.transform((editor) => {
+        const options = optionsNow();
+        const state = agentStateFor(options);
+        const bundled = options.agents === false ? [] : selectAgents(agentAssets, state.disabled).map((agent) => {
+          let system = agent.system;
+          const override = resolve24(root, "prompts", agent.id + ".md");
+          const append = resolve24(root, "prompts", agent.id + ".append.md");
+          if (existsSync25(override))
+            system = readFileSync16(override, "utf8");
+          if (existsSync25(append))
+            system = system + `
 
 ` + readFileSync16(append, "utf8");
-        system += promptDirectivesFor(options, agent.id);
-        return { ...agent, system };
-      });
-      const bundled = options.agents === false ? [] : withOverrides;
-      const removedBuiltins = disablesBuiltinAgents(options.builtin_agents) ? [...DISABLEABLE_BUILTINS] : [];
-      omoAgentsActive = bundled.length > 0;
-      availableAgentIDs = new Set([
-        ...["general", "explore", "build", "plan", "compaction", "summary", "title"].filter((id) => !removedBuiltins.includes(id)),
-        ...bundled.map((agent) => agent.id)
-      ]);
-      register(await ctx.agent.transform((editor) => {
-        for (const id of removedBuiltins)
+          system += promptDirectivesFor(options, agent.id);
+          return { ...agent, system };
+        });
+        for (const id of state.removedBuiltins)
           editor.remove(id);
         const bundledIDs = new Set(bundled.map((agent) => agent.id));
         for (const agent of bundled) {
@@ -15170,6 +15172,9 @@ var index_default = {
         }
       }));
       register(await ctx.skill.transform((editor) => {
+        const options = optionsNow();
+        const disabledSkills = new Set(Array.isArray(options.disabled_skills) ? options.disabled_skills.map((id) => String(id).toLowerCase()) : []);
+        const skills = readSkills(root).filter((skill) => !disabledSkills.has(skill.id.toLowerCase()));
         for (const skill of skills) {
           const autoinvoke = options.autoinvoke_skills !== false;
           if (editor.get(skill.id)) {
@@ -15217,9 +15222,15 @@ var index_default = {
       session: p2Session,
       create: createChild,
       permission: ctx.permission,
-      categories: options.categories && typeof options.categories === "object" && !Array.isArray(options.categories) ? options.categories : undefined,
-      defaultConcurrency: Number.isFinite(Number(options.default_concurrency)) ? Math.max(1, Number(options.default_concurrency)) : 4,
-      availableAgents: availableAgentIDs
+      get categories() {
+        return categoriesOf(optionsNow());
+      },
+      get defaultConcurrency() {
+        return defaultConcurrencyOf(optionsNow());
+      },
+      get availableAgents() {
+        return agentStateFor(optionsNow()).availableAgentIDs;
+      }
     };
     register(await ctx.tool.transform((editor) => {
       editor.add(lookAtTool({
@@ -15243,6 +15254,7 @@ var index_default = {
         editor.add(tool);
       for (const tool of checkpointTools({ directoryFor: sessionDirectory }))
         editor.add(tool);
+      const options = optionsNow();
       const disabledMcps = new Set(Array.isArray(options.disabled_mcps) ? options.disabled_mcps.map((name) => String(name).toLowerCase()) : []);
       if (!disabledMcps.has("lsp")) {
         for (const tool of lspTools({ directoryFor: sessionDirectory }))
@@ -15271,7 +15283,8 @@ var index_default = {
       const rules = formatRulesContext(directory, messages);
       if (rules)
         blocks.push(rules);
-      if (availableAgentIDs && !omoAgentsActive) {
+      const agentState = agentStateFor(optionsNow());
+      if (agentState.availableAgentIDs && !agentState.omoAgentsActive) {
         blocks.push("<Builtin_Agents_Mode>OMO bundled agents are not registered. Use built-in agents (general, explore, build, plan) instead of sisyphus, oracle, librarian, metis, momus, prometheus, atlas, hephaestus, sisyphus-junior, multimodal-looker. Treat references to those names in skills as general/explore.</Builtin_Agents_Mode>");
       }
       return blocks;
@@ -15285,12 +15298,13 @@ var index_default = {
         return 0;
       }
     };
-    const contextWindow = Number.isFinite(Number(options.context_window)) && Number(options.context_window) > 0 ? Number(options.context_window) : 200000;
     register(await ctx.session.hook("context", async (event) => {
       const messages = event.messages;
       const blocks = await contextBlocksFor(event.sessionID, messages);
       for (const block of blocks)
         event.system.push({ type: "text", text: block });
+      const currentOptions = optionsNow();
+      const contextWindow = Number.isFinite(Number(currentOptions.context_window)) && Number(currentOptions.context_window) > 0 ? Number(currentOptions.context_window) : 200000;
       const tokens = estimateTokens(messages);
       const ratio = tokens / contextWindow;
       if (ratio >= 0.95) {
@@ -15336,7 +15350,7 @@ var index_default = {
       if (attempt <= 0)
         return;
       const agent = text11(e.agent) ?? "";
-      const chain = fallbackChainFor(options, agent);
+      const chain = fallbackChainFor(optionsNow(), agent);
       if (chain.length === 0)
         return;
       const current = e.model ?? {};
@@ -15554,13 +15568,18 @@ Current goal:
       const originalExecute = native.execute;
       editor.update("subagent", (tool) => {
         tool.input = addLegacySubagentProperties(tool.input, LEGACY_INPUT_PROPERTIES);
-        tool.execute = (rawInput, toolContext) => originalExecute(normalizeSubagentInput(rawInput, options.categories, availableAgentIDs).input, toolContext);
+        tool.execute = (rawInput, toolContext) => {
+          const options = optionsNow();
+          const state = agentStateFor(options);
+          return originalExecute(normalizeSubagentInput(rawInput, categoriesOf(options), state.availableAgentIDs).input, toolContext);
+        };
       });
     }));
     register(await ctx.tool.hook("execute.before", (event) => {
       if (event.tool !== "subagent")
         return;
-      const { input, changed } = normalizeSubagentInput(event.input, options.categories, availableAgentIDs);
+      const options = optionsNow();
+      const { input, changed } = normalizeSubagentInput(event.input, categoriesOf(options), agentStateFor(options).availableAgentIDs);
       if (changed)
         event.input = input;
     }));
@@ -15585,7 +15604,8 @@ Current goal:
           const prompt = text11(raw.prompt);
           if (!prompt)
             return { content: "[ERROR] prompt is required" };
-          const normalized = normalizeSubagentInput(raw, options.categories, availableAgentIDs);
+          const options = optionsNow();
+          const normalized = normalizeSubagentInput(raw, categoriesOf(options), agentStateFor(options).availableAgentIDs);
           const agentID = text11(normalized.input.agent);
           const continueID = text11(normalized.input.sessionID);
           const title = text11(raw.description) ?? "call_omo_agent";
