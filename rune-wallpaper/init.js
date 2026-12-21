@@ -14,8 +14,9 @@ const PLUGIN_ID = "rune-wallpaper";
 const DEFAULT_SRC = "bg.webp";
 // 默认不透明度：0.15，压得够低才不挡字
 const DEFAULT_OPACITY = 0.15;
-// 原图可能 3840x2160 有 6.5MB，先缩到 2560 再上 GPU，省显存也省加载时间
-const MAX_SIZE = 2560;
+// Rune 空闲回收的图片预算是 16 MiB，解码权重按宽 × 高 × 16 / 3 计算。
+// 最长边 1728 可保证任意宽高比都不超过预算，避免壁纸被回收后反复解码。
+const MAX_SIZE = 1728;
 // 选图转 WebP 时的画质，82 是体积和画质的平衡点
 const WEBP_QUALITY = 82;
 // 设置页不透明度滑杆的范围（百分比）。存进 Store 的仍是 0~1 的小数
@@ -390,17 +391,16 @@ module.exports = plugin.defineWindow(function (ctx) {
     at: "window.overlay",
     order: -100,
     render: function (view) {
-      // 只依赖烘焙图：输入、拖动透明度或切换原图时都不重建壁纸节点。
-      // 新图生成期间继续显示上一张，绝不回退到会开整窗离屏层的 opacity 方案。
       const bakedName = String(fadedSrc.Get() || "");
       if (!bakedName) return null;
 
+      // 相同文件名会命中宿主缓存；若缓存被回收，Load 会重新创建并解码图片。
       const bakedImage = images.Load(bakedName, { maxSize: MAX_SIZE });
       const bakedState = images.State(bakedImage);
-      if (bakedState.status !== "loaded") return null;
 
-      // 文件名包含原图、透明度和源图修改时间；新烘焙图就绪后 version 才会变化。
-      const version = bakedState.status + "|" + bakedName;
+      // loading/failed 时也必须保留 slot，返回 null 会把整个壁纸层从 overlay 中卸载。
+      // status 加入 version，解码完成后要重建图片节点，不能复用加载中的空节点。
+      const version = bakedName + "|" + bakedState.status;
       return view.Memo("wallpaper", version, function () {
         return ui.image({
           key: "wallpaper-bg",
