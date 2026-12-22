@@ -157,23 +157,23 @@ function lineIndent(text, at) {
 // 在对象末尾插入一个成员。objStart 指向 {，objEnd 指向 } 之后
 // 保留原有缩进风格：新成员的缩进取自最后一个已有成员
 function insertMember(text, objStart, objEnd, member) {
-  // 扫一遍拿到：最后一个成员的起始位置、是否有逗号、有没有内容
+  // 扫一遍拿到：最后一个成员的起始位置、结尾位置、尾逗号位置、有没有内容
   let lastMemberStart = -1;
   let lastValueEnd = objStart + 1;
-  let hasComma = false;
+  let lastCommaEnd = -1;
   let sawContent = false;
 
   let i = skipTrivia(text, objStart + 1, objEnd - 1);
   while (i < objEnd - 1) {
     if (text[i] === "}") break;
     if (text[i] === ",") {
-      hasComma = true;
+      // 记下逗号结束位置，最后判断它是不是最后一个成员的尾逗号
+      lastCommaEnd = i + 1;
       i = skipTrivia(text, i + 1, objEnd - 1);
       continue;
     }
     if (text[i] !== '"') break;
     sawContent = true;
-    hasComma = false;
     lastMemberStart = i;
 
     // 键名
@@ -199,14 +199,17 @@ function insertMember(text, objStart, objEnd, member) {
     return text.slice(0, objStart + 1) + "\n" + inner + member + "\n" + outerIndent + text.slice(objEnd - 1);
   }
 
+  // 最后一个成员后面已经有尾逗号时，插在逗号之后；否则补一个逗号再插
+  const trailingComma = lastCommaEnd > lastValueEnd;
+  const insertAt = trailingComma ? lastCommaEnd : lastValueEnd;
   // 新成员沿用最后一个成员的缩进。
   // member 可以是多行：每一行都加上同样的缩进，这样传进来的字符串
   // 只要按相对缩进写就行，不用自己算绝对位置
   const memberLine = text.lastIndexOf("\n", lastMemberStart) + 1;
   const indent = /^[ \t]*/.exec(text.slice(memberLine, lastMemberStart))[0];
-  const head = text.slice(0, lastValueEnd);
-  const tail = text.slice(lastValueEnd);
-  const sep = hasComma ? "" : ",";
+  const head = text.slice(0, insertAt);
+  const tail = text.slice(insertAt);
+  const sep = trailingComma ? "" : ",";
   const body = member
     .split("\n")
     .map(function (line) { return line.length > 0 ? indent + line : line; })

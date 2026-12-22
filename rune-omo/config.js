@@ -86,9 +86,26 @@ async function readConfig(run, env) {
   return readTextFile(run, env, env.configPath);
 }
 
-// 写回配置文件，先备份
+// 用 bun fmt 整理配置文件格式；失败不影响写入结果
+async function formatConfigFile(run, env) {
+  if (env.kind === "local") {
+    await run("bun", ["fmt", "--no-script", env.configPath]);
+    return;
+  }
+  if (env.kind === "wsl") {
+    await run("wsl.exe", [
+      "-d", env.distro, "-e", "bash", "-lc",
+      'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$HOME/.opencode/bin:$PATH"; bun fmt --no-script ' + shQuote(env.configPath),
+    ]);
+  }
+}
+
+// 写回配置文件，先备份，再用 bun fmt 统一格式
 async function writeConfig(run, env, text) {
-  return writeTextFile(run, env, env.configPath, text, true);
+  const wrote = await writeTextFile(run, env, env.configPath, text, true);
+  if (!wrote.ok) return wrote;
+  await formatConfigFile(run, env);
+  return wrote;
 }
 
 // 把某个 agent 的 model 和 disabled 设成指定值（model 传 null = 删掉；disabled 传 undefined = 不改）
