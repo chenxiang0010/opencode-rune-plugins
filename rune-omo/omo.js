@@ -84,7 +84,7 @@ async function install(run, env, srcDir) {
       "if (Test-Path -LiteralPath $opt) { $saved = [System.IO.File]::ReadAllBytes($opt) }",
       "if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }",
       "New-Item -ItemType Directory -Path $dst -Force | Out-Null",
-      "Get-ChildItem -LiteralPath $src -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force }",
+      "Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -ne 'node_modules' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force }",
       "if ($saved -ne $null) { [System.IO.File]::WriteAllBytes($opt, $saved) }",
       "'ok'",
     ].join("\n");
@@ -102,7 +102,7 @@ async function install(run, env, srcDir) {
       "saved = open(opt, 'rb').read() if os.path.isfile(opt) else None\n" +
       "if os.path.isdir(dst): shutil.rmtree(dst)\n" +
       "os.makedirs(os.path.dirname(dst), exist_ok=True)\n" +
-      "shutil.copytree(src, dst)\n" +
+      "shutil.copytree(src, dst, ignore=shutil.ignore_patterns('node_modules'))\n" +
       "if saved is not None: open(opt, 'wb').write(saved)\n" +
       "print('ok')\n";
     const out = await run("wsl.exe", [
