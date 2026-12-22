@@ -9,7 +9,7 @@ const M = {};
 // Drawn at the report's full width (the image stretches with `fit = "fill"`) and a taller plot, so
 // the line keeps its proportion instead of flattening into a strip.
 M.WIDTH = 880;
-M.HEIGHT = 300;
+M.HEIGHT = 240;
 M.PAD_TOP = 8;
 M.PAD_BOTTOM = 8;
 
@@ -64,7 +64,7 @@ M.svg = function svg(series, count, gridColor) {
       peak = Math.max(peak, v);
     }
   }
-  const [top, ticks] = model.niceTicks(peak, 3);
+  const [top, ticks] = model.niceTicks(peak, 4);
   // `index` is 1-based, as in the Luau.
   function x(index) {
     if (count <= 1) {
@@ -79,7 +79,7 @@ M.svg = function svg(series, count, gridColor) {
   const [gridRgb, gridAlpha] = split(gridColor);
   for (const tick of ticks) {
     const ty = y(tick).toFixed(2);
-    out.push(`<line x1="0" x2="${w}" y1="${ty}" y2="${ty}" stroke="${gridRgb}" stroke-opacity="${gridAlpha}" stroke-width="1" stroke-dasharray="3 4"/>`);
+    out.push(`<line x1="0" x2="${w}" y1="${ty}" y2="${ty}" stroke="${gridRgb}" stroke-opacity="${gridAlpha}" stroke-width="1"/>`);
   }
   const base = M.PAD_TOP + plotH;
   const paths = [];
@@ -90,21 +90,20 @@ M.svg = function svg(series, count, gridColor) {
     }
     paths.push({ line: model.monotonePath(points), points: points, color: s.color });
   }
-  const first = paths[0];
-  if (first && first.points.length > 0) {
-    const [rgb, alpha] = split(first.color);
-    out.push(`<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">`);
-    out.push(`<stop offset="0" stop-color="${rgb}" stop-opacity="${0.34 * alpha}"/>`);
-    out.push(`<stop offset="1" stop-color="${rgb}" stop-opacity="0"/></linearGradient></defs>`);
-    const last = first.points[first.points.length - 1];
-    const area = first.line + `L${last[0].toFixed(2)},${base.toFixed(2)}L${first.points[0][0].toFixed(2)},${base.toFixed(2)}Z`;
-    out.push(`<path d="${area}" fill="url(#g)"/>`);
+  // T3 Code's layers: a flat wash under every series, then the lines on top; each series starts at zero.
+  for (const p of paths) {
+    const [rgb, alpha] = split(p.color);
+    const last = p.points[p.points.length - 1];
+    if (last) {
+      const area = p.line + `L${last[0].toFixed(2)},${base.toFixed(2)}L${p.points[0][0].toFixed(2)},${base.toFixed(2)}Z`;
+      out.push(`<path d="${area}" fill="${rgb}" fill-opacity="${0.12 * alpha}"/>`);
+    }
   }
   // Smaller series drawn last so a thin line is never hidden under the leading one.
   for (let i = paths.length - 1; i >= 0; i--) {
     const p = paths[i];
     const [rgb, alpha] = split(p.color);
-    out.push(`<path d="${p.line}" fill="none" stroke="${rgb}" stroke-opacity="${alpha}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>`);
+    out.push(`<path d="${p.line}" fill="none" stroke="${rgb}" stroke-opacity="${alpha}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`);
   }
   out.push("</svg>");
   return [out.join(""), ticks, top];

@@ -4,7 +4,7 @@
 // In OpenCode Desktop the key lived in Electron's main process, encrypted with safeStorage (DPAPI on Windows). Rune
 // has no keychain service, so this does what safeStorage did on Windows: the key is encrypted with DPAPI for the
 // current Windows user by a PowerShell child (the key travels over stdin, never in arguments), and only that
-// ciphertext is saved in the plugin's store. It is decrypted the same way just before each export call. On other
+// ciphertext is saved in the plugin's store. It is decrypted the same way at the first export call and held in memory while the plugin runs. On other
 // platforms nothing is stored, as Desktop refused to keep a key without a real keychain. The key is never logged.
 
 const EXPORT_URL = "https://opencode.ai/console/api/v2/usage/export";
@@ -249,6 +249,43 @@ M.toStats = function toStats(rows, count, now) {
   return { whole: whole, perDay: perDay, starts: starts };
 };
 
+// The history kept between runs: the export's rows for the last HISTORY_DAYS UTC days. Past days are settled, so after
+// the first full download only the last week is asked for again and laid over what is kept.
+M.HISTORY_DAYS = 90;
+const STALE_AFTER = 6 * DAY;
+
+// Which export range brings the history up to date.
+M.rangeFor = function rangeFor(history, now) {
+  return history && now - history.at < STALE_AFTER ? "7d" : "90d";
+};
+
+// `history` is `{ at, rows }` or undefined; `rows` is a fresh export of `range`. User ids become "1", "2"…: the report
+// only counts people, so no id is kept.
+M.mergeHistory = function mergeHistory(history, rows, range, now) {
+  const fetched = new Set(M.utcDays(range === "7d" ? 7 : M.HISTORY_DAYS, now).map((d) => d.name));
+  const wanted = new Set(M.utcDays(M.HISTORY_DAYS, now).map((d) => d.name));
+  const people = { ...(history && range === "7d" ? history.people : undefined) };
+  const fresh = rows.map((row) => {
+    if (row.userId === "") {
+      return row;
+    }
+    const tag = hash(row.userId);
+    people[tag] = people[tag] ?? String(Object.keys(people).length + 1);
+    return { ...row, userId: people[tag] };
+  });
+  const old = (history && range === "7d" ? history.rows : []).filter((row) => !fetched.has(row.day));
+  return { at: now, people: people, rows: old.concat(fresh).filter((row) => wanted.has(row.day)) };
+};
+
+// A short non-reversible tag, only to tell people apart between downloads.
+function hash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) {
+    h = (h * 33 + text.charCodeAt(i)) >>> 0;
+  }
+  return h.toString(36);
+}
+
 // The connection: DPAPI-encrypted key in the store, export calls with a one-minute cache.
 M.new = function create(ctx) {
   const store = ctx.GetService("Store");
@@ -274,12 +311,15 @@ M.new = function create(ctx) {
     return saved.Version();
   };
 
+  // The key, once unlocked, for as long as the plugin runs: starting PowerShell takes seconds.
+  let unlocked = undefined;
+
   async function powershell(script, input) {
     const out = await process.RunAsync({
       program: "powershell.exe",
       args: ["-NoProfile", "-NonInteractive", "-Command", script],
       stdin: input,
-      timeout: 20,
+      timeout: 60,
     });
     if (!out.ok || out.stdout === "") {
       return undefined;
@@ -332,6 +372,7 @@ M.new = function create(ctx) {
   self.disconnect = function disconnect() {
     attempt += 1;
     clear(cache);
+    unlocked = undefined;
     saved.Set("");
   };
 
@@ -350,12 +391,14 @@ M.new = function create(ctx) {
     if (!refresh && cached && system.Now() - cached.at < CACHE_MS) {
       return cached.result;
     }
-    let key = await powershell(UNPROTECT, encrypted);
-    if (!key) {
-      return { ok: false, error: "disconnected" };
+    if (!unlocked || unlocked.cipher !== encrypted) {
+      const key = await powershell(UNPROTECT, encrypted);
+      if (!key) {
+        return { ok: false, error: "unlock" };
+      }
+      unlocked = { cipher: encrypted, key: key };
     }
-    const result = await request(key, range);
-    key = undefined;
+    const result = await request(unlocked.key, range);
     if (saved.Version() !== version) {
       return { ok: false, error: "disconnected" };
     }
@@ -363,6 +406,7 @@ M.new = function create(ctx) {
       cache[range] = { at: system.Now(), result: result };
     } else if (result.error === "unauthorized" || result.error === "forbidden") {
       clear(cache);
+      unlocked = undefined;
     }
     return result;
   };

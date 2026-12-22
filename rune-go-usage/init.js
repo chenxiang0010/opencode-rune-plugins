@@ -4,6 +4,7 @@
 // - session.header: the session statistics chip (tok/s; turns, LLM/tool time, TTFT and TPS in a popover);
 // - session.header: the Go quota chip (the tighter of 5-hour/weekly as a ring, used or remaining);
 // - sidebar.footer: the Go quota block above the sidebar footer, as Desktop mounts it;
+// - the same quota surfaces show the Claude plan's limits when OpenCode's Claude Agent is set up (claude.js);
 // - Settings: the usage report (local stats or the Console export, charts, breakdowns, tools, pace) and the
 //   display preferences.
 
@@ -11,10 +12,13 @@ const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const model = require("./model");
 const Limits = require("./limits");
+const Claude = require("./claude");
+const GPT = require("./gpt");
 const SS = require("./sessionstats");
 const util = require("./util");
 const Report = require("./report");
 const CompactLatch = require("./compactlatch");
+const PopoverLayout = require("./popoverlayout");
 
 const CHIP_TEXT = Object.freeze({ size: 12, color: "text-muted", tabular: true, noWrap: true });
 const ROW_LABEL = Object.freeze({ size: 12, color: "text-weak" });
@@ -40,6 +44,7 @@ function utcDate(ms) {
 module.exports = plugin.defineWindow((ctx) => {
   const f = util.new(ctx);
   const sessions = ctx.GetService("Sessions");
+  const composer = ctx.GetService("Composer");
   const system = ctx.GetService("System");
   const popover = ctx.GetService("Popover");
   const layout = ctx.GetService("Layout");
@@ -62,6 +67,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const bottomPrefs = store.Value("sidebarQuota", { showQuota: true });
 
   const limits = Limits.new(ctx);
+  const claude = Claude.new(ctx);
+  const gpt = GPT.new(ctx);
   const statsStore = SS.newStore(ctx);
   // Contract numbers are not capabilities: the fork keeps `Layout.OpenSession` as its signal for
   // fork-only fields (`PopoverSpec.surface` and `TitlebarItemView.variant`).
@@ -74,11 +81,16 @@ module.exports = plugin.defineWindow((ctx) => {
   // A plugin popover is bare unless `PopoverSpec.surface` asks for the host's card, and official Rune
   // has no such field: its popovers draw no frame at all. There the plugin draws the app's card
   // itself; the fork asks the host, so the glass and the elevation stay the app's.
-  function popoverCard(content) {
+  // `width` fixes the card's width and lets it shrink to the room the host leaves, so a scroll inside can take over.
+  function popoverCard(content, width) {
     if (forkHost) {
       return content;
     }
-    return ui.box({ radius: 12, border: "border-weak", fill: "surface-1", shadow: "floating" }, [content]);
+    const card = { radius: 12, border: "border-weak", fill: "surface-1", shadow: "floating" };
+    if (width !== undefined) {
+      return ui.col({ ...card, w: width, shrink: true, minH: 0 }, [content]);
+    }
+    return ui.box(card, [content]);
   }
   // A calm clock for the reset countdowns: one redraw every 30 seconds, stopped as the plugin goes away.
   const clock = ctx.CreateSignal();
@@ -106,6 +118,37 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   });
 
+  // The window's size as the `window.overlay` slot receives it: no service has it. The slot draws nothing. Only a
+  // change of the popover's layout redraws it.
+  const windowSize = { width: undefined, height: undefined };
+  const popoverLayoutChanged = ctx.CreateSignal();
+  function quotaPopoverLayout() {
+    const _ = popoverLayoutChanged.Version();
+    return PopoverLayout.choose(windowSize, layout.Narrow());
+  }
+  try {
+    ctx.AddSlot({
+      id: "window-size",
+      at: "window.overlay",
+      render: (_view, props) => {
+        const before = PopoverLayout.choose(windowSize, false);
+        windowSize.width = props.width;
+        windowSize.height = props.height;
+        const after = PopoverLayout.choose(windowSize, false);
+        if (before.width !== after.width || before.dense !== after.dense) {
+          setTimeout(() => {
+            if (!disposed) {
+              popoverLayoutChanged.Fire();
+            }
+          }, 0);
+        }
+        return undefined;
+      },
+    });
+  } catch (err) {
+    // Host without the slot: Layout.Narrow() decides alone.
+  }
+
   // Official 1.22 has the sidebar.footer slot. If a host rejects the contribution, the sidebar
   // quota settings stay hidden instead of breaking the rest of the plugin.
   let hasQuotaStrip = false;
@@ -115,7 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
   } catch (err) {
     hasQuotaStrip = false;
   }
-  const report = Report.new(ctx, { fmt: f, limits: limits, display: display, bottom: bottomPrefs, showBottom: hasQuotaStrip });
+  const report = Report.new(ctx, { fmt: f, limits: limits, display: display, bottom: bottomPrefs, showBottom: hasQuotaStrip, providers: reportProviders, gptLinked: (dir) => gpt.want(dir) !== undefined });
 
   function openReport() {
     layout.OpenSettings("report");
@@ -124,7 +167,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function refreshQuota() {
     const dir = routedDir() ?? "";
     task.spawn(async () => {
-      await limits.refresh(dir);
+      await Promise.all([limits.refresh(dir), claude.refresh(dir), gpt.refresh(dir)]);
     });
   }
 
@@ -214,81 +257,88 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  // A label that may wrap on a narrow popover or panel, and a value that never does: the two share the
-  // row instead of running past its edge, which is how the counts and the TPS figures used to get clipped.
-  function detailRow(label, value) {
-    return ui.row({ key: label, gap: 12, justify: "between" }, [
-      ui.text(label, { size: 12, color: "text-weak", wrap: true, grow: 1, shrink: true, minW: 0 }),
-      ui.text(value, { size: 12, color: "text-strong", tabular: true, textAlign: "end", noWrap: true }),
-    ]);
-  }
-
   function metricCell(key, label, value) {
-    return ui.col({ key: key, gap: 3, grow: 1, minW: 0 }, [
+    return ui.col({ key: key, gap: 3, w: 0, grow: 1, shrink: true, minW: 0 }, [
       ui.text(label, { size: 11, color: "text-weak", truncate: true }),
       ui.text(value, { size: 12, weight: "semibold", color: "text-strong", tabular: true, noWrap: true }),
     ]);
   }
 
-  // The newest settled turn as one integrated block (no card of its own; the popover is the card): a small
-  // "Recent speed" label with the icon, the figure large, the per-step chart beside it, then the turn's
-  // average, output and peak in three columns.
-  function turnHero(turn) {
+  // The newest settled turn: the speed large, a small chart beside it that only hints at the changes, and how it
+  // compares with the session's average.
+  function turnHero(turn, stats) {
     // A chart needs a shape: under five points it is a bare diagonal, so the figure stands alone instead.
     const trend = turn.trendSpeeds && turn.trendSpeeds.length >= 5 ? turn.trendSpeeds : undefined;
-    const spark = trend ? sparkline(trend, 120, 36, "gu-spark", f.t("stats.recent")) : undefined;
-    const figure = ui.col({ gap: 2, grow: 1, minW: 0 }, [
+    const spark = trend ? sparkline(trend, 84, 24, "gu-spark", f.t("stats.recent")) : undefined;
+    const children = [
       ui.row({ gap: 6, align: "center" }, [
         ui.icon("gauge", { color: "icon-weak" }),
-        ui.text(f.t("stats.recent"), { size: 12, color: "text-weak", truncate: true }),
+        ui.text(f.t("stats.recent"), { size: 12, color: "text-weak", truncate: true, grow: 1, shrink: true, minW: 0 }),
+        ui.text(f.t("stats.counts", { turns: stats.turns, steps: stats.steps }), { size: 11, color: "text-weaker", noWrap: true }),
       ]),
-      ui.row({ gap: 6, align: "end" }, [
-        ui.text(f.decimal(turn.recentTps, 1), { size: 30, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, lineHeight: 34 }),
-        ui.text(f.t("stats.tpsUnit"), { size: 13, color: "text-weak", pb: 5 }),
+      ui.row({ gap: 12, align: "center", justify: "between" }, [
+        ui.row({ gap: 6, align: "end" }, [
+          ui.text(f.decimal(turn.recentTps, 0), { size: 30, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, lineHeight: 34 }),
+          ui.text(f.t("stats.tpsUnit"), { size: 13, color: "text-weak", pb: 5 }),
+        ]),
+        ...(spark !== undefined ? [spark] : []),
       ]),
-    ]);
-    return ui.col({ key: "gu-turn", gap: 12 }, [
-      ui.row({ gap: 12, align: "end" }, spark !== undefined ? [figure, spark] : [figure]),
-      ui.row({ gap: 12, align: "start" }, [
-        metricCell("turn-avg", f.t("stats.avgShort"), f.tps(turn.turnTps)),
-        metricCell("turn-output", f.t("stats.outputShort"), f.t("stats.tokens", { tokens: f.compact(turn.outputTokens) })),
-        metricCell("turn-peak", f.t("stats.peak"), f.tps(turn.peakTps)),
-      ]),
-    ]);
+    ];
+    const average = SS.sessionTps(stats);
+    if (average !== undefined && average > 0) {
+      const change = Math.round((turn.recentTps / average - 1) * 100);
+      const key = Math.abs(change) < 5 ? "stats.vsSame" : change < 0 ? "stats.vsBelow" : "stats.vsAbove";
+      children.push(ui.text(f.t(key, { percent: Math.abs(change) }), { size: 11, color: "text-weak", wrap: true }));
+    }
+    return ui.col({ key: "gu-turn", gap: 4 }, children);
   }
 
   // The statistics on their own: the popover frames them and the side panel sets them under its own
-  // "This session" heading. With a settled turn the hero leads (its label names the block); without one a
-  // quiet title does. The session totals follow as plain label/value rows.
+  // "This session" heading. Speeds share one row in tok/s; the times and the output follow. The two times are not
+  // drawn as shares of one bar: a step's time can include the tools it ran.
   function statsContent(stats, turn, withTitle) {
-    const rows = [];
-    if (stats.llmMs > 0) {
-      rows.push(detailRow(f.t("stats.llm"), SS.formatDuration(stats.llmMs)));
-    }
-    if (stats.toolMs > 0) {
-      rows.push(detailRow(f.t("stats.tool"), SS.formatDuration(stats.toolMs)));
-    }
-    if (stats.ttftSteps > 0) {
-      rows.push(detailRow(f.t("stats.ttftShort"), SS.formatDuration(stats.ttftMs / stats.ttftSteps)));
-    }
-    const sessionTps = SS.sessionTps(stats);
-    if (sessionTps !== undefined) {
-      rows.push(detailRow(f.t("stats.tpsShort"), f.tps(sessionTps)));
-    }
-    rows.push(detailRow(f.t("stats.turnsSteps"), f.t("stats.turnsStepsValue", { turns: stats.turns, steps: stats.steps })));
     const children = [];
     if (turn) {
-      children.push(turnHero(turn));
-      children.push(ui.divider());
+      children.push(turnHero(turn, stats));
     } else if (withTitle) {
       children.push(
         ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, [
           ui.icon("gauge", { color: "icon-weak" }),
-          ui.text(f.t("stats.title"), { size: 12, color: "text-weak", truncate: true }),
+          ui.text(f.t("stats.title"), { size: 12, color: "text-weak", truncate: true, grow: 1, shrink: true, minW: 0 }),
+          ui.text(f.t("stats.counts", { turns: stats.turns, steps: stats.steps }), { size: 11, color: "text-weaker", noWrap: true }),
         ]),
       );
     }
-    children.push(ui.col({ gap: 6 }, rows));
+    const speeds = [];
+    const average = SS.sessionTps(stats);
+    if (turn) {
+      speeds.push(metricCell("turn-avg", f.t("stats.cellTurn"), f.decimal(turn.turnTps, 0)));
+    }
+    if (average !== undefined) {
+      speeds.push(metricCell("session-avg", f.t("stats.cellSession"), f.decimal(average, 0)));
+    }
+    if (turn) {
+      speeds.push(metricCell("turn-peak", f.t("stats.peak"), f.decimal(turn.peakTps, 0)));
+    }
+    if (speeds.length > 0) {
+      children.push(ui.row({ gap: 12, align: "start" }, speeds));
+    }
+    const times = [];
+    if (stats.ttftSteps > 0) {
+      times.push(metricCell("ttft", f.t("stats.cellFirst"), SS.formatDuration(stats.ttftMs / stats.ttftSteps)));
+    }
+    if (stats.llmMs > 0) {
+      times.push(metricCell("llm", f.t("stats.cellModel"), SS.formatDuration(stats.llmMs)));
+    }
+    if (stats.toolMs > 0) {
+      times.push(metricCell("tools", f.t("stats.cellTools"), SS.formatDuration(stats.toolMs)));
+    }
+    if (times.length > 0) {
+      if (children.length > 0) {
+        children.push(ui.divider());
+      }
+      children.push(ui.row({ gap: 12, align: "start" }, times));
+    }
     return ui.col({ gap: 12 }, children);
   }
 
@@ -324,8 +374,8 @@ module.exports = plugin.defineWindow((ctx) => {
   // in the centre, the monthly share as a small pie. Drawn as SVG so it looks as it did, not as a loading spinner.
   const theme = ctx.GetService("Theme");
   const images = ctx.GetService("Images");
+  const GO_PROVIDER = "opencode-go";
   const ringCache = {};
-  let ringCount = 0;
 
   // Returns [rgb, opacity].
   function rgbOpacity(color, alpha) {
@@ -397,22 +447,70 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     parts.push("</svg>");
     const svg = parts.join("");
+    return svgImage(svg);
+  }
+
+  // Claude's glyph: one upright bar per window (5 hours, then the week), so its shape alone tells it from Go's ring.
+  function barsImage(windows, mode) {
+    const width = 5;
+    const gap = 2;
+    const height = 14;
+    const left = (16 - (windows.length * width + (windows.length - 1) * gap)) / 2;
+    const [track, trackA] = rgbOpacity("text-base", 0.09);
+    const parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">'];
+    windows.forEach((w, i) => {
+      const x = fmt(left + i * (width + gap));
+      const share = Math.min(Math.max(model.shownPercent(w, mode), 0), 100) / 100;
+      // A window near its limit keeps a visible stub, so its colour shows even with nothing left.
+      const fill = Math.max(share * height, w.level >= 1 ? 2 : 0);
+      parts.push(`<rect x="${x}" y="1" width="${width}" height="${height}" rx="1.5" fill="${track}" fill-opacity="${fmt(trackA)}"/>`);
+      if (fill > 0) {
+        const [ink, inkA] = levelInk(w.level);
+        const rx = fmt(Math.min(1.5, fill / 2));
+        parts.push(`<rect x="${x}" y="${fmt(1 + height - fill)}" width="${width}" height="${fmt(fill)}" rx="${rx}" fill="${ink}" fill-opacity="${fmt(inkA)}"/>`);
+      }
+    });
+    parts.push("</svg>");
+    return svgImage(parts.join(""));
+  }
+
+  // GPT's glyph: one horizontal bar per window (5 hours on top, week below), filled from the left, so its shape alone
+  // tells it from Go's ring and Claude's upright bars.
+  function railsImage(windows, mode) {
+    const width = 14;
+    const height = 4;
+    const [track, trackA] = rgbOpacity("text-base", 0.09);
+    const parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">'];
+    windows.slice(0, 2).forEach((w, i) => {
+      const y = i === 0 ? 2.5 : 9.5;
+      const share = Math.min(Math.max(model.shownPercent(w, mode), 0), 100) / 100;
+      const fill = Math.max(share * width, w.level >= 1 ? 2 : 0);
+      parts.push(`<rect x="1" y="${y}" width="${width}" height="${height}" rx="2" fill="${track}" fill-opacity="${fmt(trackA)}"/>`);
+      if (fill > 0) {
+        const [ink, inkA] = levelInk(w.level);
+        parts.push(`<rect x="1" y="${y}" width="${fmt(fill)}" height="${height}" rx="${fmt(Math.min(2, fill / 2))}" fill="${ink}" fill-opacity="${fmt(inkA)}"/>`);
+      }
+    });
+    parts.push("</svg>");
+    return svgImage(parts.join(""));
+  }
+
+  // Keeps at most 24 images (Rune allows 32 per plugin) and drops the least recently used one, never one just drawn.
+  function svgImage(svg) {
     let id = ringCache[svg];
-    if (id === undefined) {
-      if (ringCount >= 24) {
-        for (const old of Object.values(ringCache)) {
-          images.Release(old);
-        }
-        for (const k of Object.keys(ringCache)) {
-          delete ringCache[k];
-        }
-        ringCount = 0;
-      }
-      id = images.FromSvg(svg);
-      if (id !== undefined && id !== null) {
-        ringCache[svg] = id;
-        ringCount += 1;
-      }
+    if (id !== undefined) {
+      delete ringCache[svg];
+      ringCache[svg] = id;
+      return id;
+    }
+    const keys = Object.keys(ringCache);
+    if (keys.length >= 24) {
+      images.Release(ringCache[keys[0]]);
+      delete ringCache[keys[0]];
+    }
+    id = images.FromSvg(svg);
+    if (id !== undefined && id !== null) {
+      ringCache[svg] = id;
     }
     return id;
   }
@@ -455,18 +553,55 @@ module.exports = plugin.defineWindow((ctx) => {
     return renderQuotaChipView(view, props, compact);
   }
 
-  function renderQuotaChipView(view, props, compact, placeholder) {
-    const entry = limits.want(props.directory ?? routedDir(), Limits.SLOW);
+  // The 16px glyph of one provider: Go's ring with the month in its centre, Claude's upright bars, or GPT's rails.
+  function quotaGlyph(kind, windows, mode) {
+    const [short, month] = model.chipReadings(windows);
+    const image =
+      kind === "claude"
+        ? barsImage(windows, mode)
+        : kind === "gpt"
+          ? railsImage(windows, mode)
+          : ringImage(
+              model.shownPercent(short, mode),
+              short.level,
+              month ? { percent: model.shownPercent(month, mode), level: month.level } : undefined,
+            );
+    return image !== undefined && image !== null
+      ? ui.image({ image: image, w: 16, h: 16 })
+      : ui.progressCircle({
+          percentage: model.shownPercent(short, mode),
+          size: 16,
+          strokeWidth: 2,
+          progress: model.levelColor(short.level),
+        });
+  }
+
+  // `titlebar`: the pill at the titlebar's end, with Go's and Claude's glyphs and no text.
+  function renderQuotaChipView(view, props, compact, titlebar) {
+    const dir = props.directory ?? routedDir();
+    const entry = limits.want(dir, Limits.SLOW);
     const _ = limits.changed.Version() + clock.Version() + display.Version();
     const now = system.Now();
-    const windows = model.viewWindows(entry.info, now);
+    const goWindows = model.viewWindows(entry.info, now);
+    const [claudeReading, claudeWindows] = claudeFor(dir, now);
+    const [gptReading, gptWindows] = gptFor(dir, now);
+    // The header chip shows only the provider of the model in use, and nothing for a provider with no limits here.
+    // The titlebar pill draws Go and Claude, Go first.
+    const provider = titlebar ? undefined : providerInUse(props.sessionId);
+    const kindOf = (p) => (p === Claude.PROVIDER ? "claude" : GPT.isProvider(p) ? "gpt" : p === GO_PROVIDER ? "go" : undefined);
+    if (!titlebar && provider !== undefined && kindOf(provider) === undefined) {
+      return undefined;
+    }
+    const fallback = claudeWindows.length > 0 && goWindows.length === 0 ? Claude.PROVIDER : GO_PROVIDER;
+    const kind = titlebar ? (claudeWindows.length > 0 && goWindows.length === 0 ? "claude" : "go") : kindOf(provider ?? fallback);
+    const windowsBy = { go: goWindows, claude: claudeWindows, gpt: gptWindows };
+    const windows = windowsBy[kind];
+    const reading = kind === "claude" ? claudeReading : kind === "gpt" ? gptReading : undefined;
     const [short, month] = model.chipReadings(windows);
     if (!short) {
-      if (!placeholder) {
+      if (!titlebar) {
         return undefined;
       }
-      // An empty track while the first reading loads (or after a failed one): the titlebar keeps its
-      // pill mounted, so the reading shows as soon as it lands.
       const empty = ringImage(0, 0, undefined);
       return ui.row({ align: "center" }, [
         ui.row(
@@ -493,29 +628,27 @@ module.exports = plugin.defineWindow((ctx) => {
     const numbered = prefs.number === "short" ? short : month ?? short;
     const limited = short.limited || (month !== undefined && month.limited);
     const level = Math.max(short.level, month ? month.level : 0);
+    const prefix = kind === "claude" ? "claude.chip." : kind === "gpt" ? "gpt.chip." : "chip.";
+    const titleKey = kind === "claude" ? "claude.title" : kind === "gpt" ? "gpt.title" : "chip.title";
     const text = limited
-      ? f.t("chip.limited")
-      : f.t(mode === "used" ? "chip.label" : "chip.labelLeft", { percent: Math.floor(model.shownPercent(numbered, mode) + 0.5) });
-    const summary = [f.t("chip.title")];
+      ? f.t(prefix + "limited")
+      : f.t(prefix + (mode === "used" ? "label" : "labelLeft"), { percent: Math.floor(model.shownPercent(numbered, mode) + 0.5) });
+    const summary = [f.t(titleKey)];
     for (const w of windows) {
       summary.push(f.t("window." + w.key) + ": " + shownText(w, mode) + " · " + resetText(w.resetsAt, now));
     }
+    const note = reading ? providerNote(kind, reading, now) : undefined;
+    if (note !== undefined) {
+      summary.push(f.t(kind === "gpt" ? "gpt.name" : "claude.name") + ": " + note);
+    }
     const key = "gu-quota-" + (props.sessionId ?? "");
-    const ring = ringImage(
-      model.shownPercent(short, mode),
-      short.level,
-      month ? { percent: model.shownPercent(month, mode), level: month.level } : undefined,
-    );
-    const children = [
-      ring !== undefined && ring !== null
-        ? ui.image({ image: ring, w: 16, h: 16 })
-        : ui.progressCircle({
-            percentage: model.shownPercent(short, mode),
-            size: 16,
-            strokeWidth: 2,
-            progress: model.levelColor(short.level),
-          }),
-    ];
+    const children = [quotaGlyph(kind, windows, mode)];
+    if (titlebar) {
+      const otherKind = kind === "claude" ? "go" : "claude";
+      if (windowsBy[otherKind].length > 0) {
+        children.push(quotaGlyph(otherKind, windowsBy[otherKind], mode));
+      }
+    }
     if (!compact) {
       children.push(
         ui.text(text, CHIP_TEXT, { color: level >= 2 ? "status-danger" : level === 1 ? "status-warning" : "text-muted" }),
@@ -534,7 +667,7 @@ module.exports = plugin.defineWindow((ctx) => {
           press: "surface-press",
           role: "button",
           focusable: true,
-          label: f.t("chip.title"),
+          label: f.t(titleKey),
           help: summary.join("\n"),
           onPress: () => {
             popover.Toggle({ id: "quota", anchorKey: key, triggerKey: key, side: "bottom", align: "end", data: { directory: props.directory } });
@@ -545,14 +678,79 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function renderQuotaPopover(view, props) {
-    const dir = (isTable(props.data) ? props.data.directory : undefined) ?? routedDir();
-    const entry = limits.want(dir, Limits.SLOW);
-    const _ = limits.changed.Version() + clock.Version() + display.Version();
-    const now = system.Now();
-    const mode = display.Get().chip ?? "remaining";
+  // -------------------------------------------------------------------------------------------------------------
+  // Claude limits (claude.js): shown beside Go where OpenCode's Claude Agent provider is set up
+
+  // Returns [reading, windows].
+  function claudeFor(dir, now) {
+    const reading = claude.want(dir);
+    const _ = claude.changed.Version();
+    return [reading, reading ? Claude.windows(reading.meters, now) : []];
+  }
+
+  // Returns [reading, windows].
+  function gptFor(dir, now) {
+    const reading = gpt.want(dir);
+    const _ = gpt.changed.Version();
+    return [reading, reading ? GPT.windows(reading.meters, now) : []];
+  }
+
+  // The provider of the model selected in the composer, so the chip changes as soon as another model is picked;
+  // for a session the composer is not on, the one it runs with.
+  function providerInUse(sessionId) {
+    const routed = sessions.Routed();
+    const selected = !sessionId || (routed && routed.id === sessionId) ? composer.Model() : undefined;
+    if (selected) {
+      return selected.providerId;
+    }
+    const s = sessionId ? sessions.Get(sessionId) : undefined;
+    return s ? s.providerId : undefined;
+  }
+
+  // Why a provider's numbers are missing or old; undefined while they are current.
+  function providerNote(id, reading, now) {
+    const old = reading.updatedAt !== undefined && now - reading.updatedAt >= 900_000;
+    const parts = [];
+    if (reading.error !== undefined && (old || reading.updatedAt === undefined || reading.error !== "network")) {
+      parts.push(f.t(id + ".error." + reading.error));
+    }
+    if (old) {
+      parts.push(f.t("updated", { ago: model.duration(now - reading.updatedAt) }));
+    }
+    return parts.length > 0 ? parts.join(" ") : undefined;
+  }
+
+  // Claude and GPT for the report's limits, where each is set up.
+  function reportProviders(dir, now) {
+    return [
+      ["claude", ...claudeFor(dir, now)],
+      ["gpt", ...gptFor(dir, now)],
+    ]
+      .filter(([, reading]) => reading)
+      .map(([id, reading, windows]) => ({
+        id: id,
+        name: f.t(id + ".name"),
+        title: f.t(id + ".title"),
+        windows: windows,
+        note: providerNote(id, reading, now),
+      }));
+  }
+
+  function providerBody(id, reading, windows, now, mode, dense) {
+    const children = dense ? denseRows(windows, now, mode) : quotaRows(windows, now, mode);
+    const note = providerNote(id, reading, now);
+    if (note !== undefined) {
+      children.push(ui.text(note, { size: 11, color: "text-weak", wrap: true, w: "full" }));
+    } else if (windows.length === 0) {
+      children.push(ui.shimmer(f.t(id + ".loading"), ROW_LABEL));
+    }
+    return ui.col({ w: "full", gap: dense ? 4 : 10 }, children);
+  }
+
+  // One row per window: name and share, bar, pace and reset.
+  function quotaRows(windows, now, mode) {
     const rows = [];
-    for (const w of model.viewWindows(entry.info, now)) {
+    for (const w of windows) {
       const shown = model.shownPercent(w, mode);
       rows.push(
         ui.col({ key: w.key, gap: 4 }, [
@@ -570,11 +768,68 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       );
     }
+    return rows;
+  }
+
+  // The popover's rows in a small window, one line per window as in the sidebar block: name, bar, share, time to the
+  // reset. The pace and the full wording are in the tooltip.
+  function denseRows(windows, now, mode) {
+    return windows.map((w) => {
+      const summary = f.t("window." + w.key) + ": " + shownText(w, mode) + " · " + f.t("pace." + w.pace) + " · " + resetText(w.resetsAt, now);
+      return ui.row({ key: w.key, w: "full", gap: 8, align: "center", label: summary, help: summary }, [
+        ...barCells(w, mode),
+        ui.text(model.duration(w.resetsAt - now), { size: 11, color: "text-weaker", tabular: true, textAlign: "end", w: 50, noWrap: true }),
+      ]);
+    });
+  }
+
+  function renderQuotaPopover(view, props) {
+    const dir = (isTable(props.data) ? props.data.directory : undefined) ?? routedDir();
+    const entry = limits.want(dir, Limits.SLOW);
+    const _ = limits.changed.Version() + clock.Version() + display.Version();
+    const now = system.Now();
+    const mode = display.Get().chip ?? "remaining";
+    const [claudeReading, claudeWindows] = claudeFor(dir, now);
+    const [gptReading, gptWindows] = gptFor(dir, now);
+    const goWindows = model.viewWindows(entry.info, now);
+    const { width, dense } = quotaPopoverLayout();
+    const heading = (text, windows) => {
+      const title = ui.text(text, { size: 13, weight: "semibold", color: "text-strong" });
+      if (!dense || windows.length === 0) {
+        return title;
+      }
+      // What the two figures at the end of each line are.
+      return ui.row({ w: "full", gap: 8, justify: "between", align: "center" }, [
+        title,
+        ui.text(f.t(mode === "used" ? "popover.columnsUsed" : "popover.columnsLeft"), { size: 11, color: "text-weaker", truncate: true, shrink: true, minW: 0, textAlign: "end" }),
+      ]);
+    };
+    const body = [];
+    if (goWindows.length > 0 || (!claudeReading && !gptReading)) {
+      body.push(
+        heading(f.t("chip.title"), goWindows),
+        ui.col({ w: "full", gap: dense ? 4 : 10 }, dense ? denseRows(goWindows, now, mode) : quotaRows(goWindows, now, mode)),
+      );
+    }
+    const section = (titleKey, id, reading, windows) => {
+      if (!reading) {
+        return;
+      }
+      if (body.length > 0) {
+        body.push(ui.divider());
+      }
+      body.push(heading(f.t(titleKey), windows), providerBody(id, reading, windows, now, mode, dense));
+    };
+    section("claude.title", "claude", claudeReading, claudeWindows);
+    section("gpt.title", "gpt", gptReading, gptWindows);
+    const gap = dense ? 6 : 10;
+    // The limits scroll when even this layout does not fit; the two actions stay in view under them.
     return popoverCard(
-      ui.col({ pad: 12, gap: 10, minW: 260 }, [
-        ui.text(f.t("chip.title"), { size: 13, weight: "semibold", color: "text-strong" }),
-        ui.col({ gap: 10 }, rows),
-        ui.row({ gap: 6, justify: "end" }, [
+      ui.col({ w: "full", shrink: true, minH: 0 }, [
+        ui.col({ key: "gu-quota-scroll", w: "full", shrink: true, minH: 0, scrollY: true }, [
+          ui.col({ w: "full", px: 12, pt: 12, gap: gap }, body),
+        ]),
+        ui.row({ w: "full", px: 12, pt: gap, pb: 12, gap: 6, justify: "end", wrap: true }, [
           ui.button({
             key: "gu-quota-details",
             text: f.t("chip.details"),
@@ -600,6 +855,7 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         ]),
       ]),
+      width,
     );
   }
 
@@ -608,60 +864,25 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // Official 1.22 has the `sidebar.footer` slot; its props carry the workspace folder.
 
-  // Desktop's sidebar quota (sidebar.tsx): a heading with what the numbers mean, then one line per window, the
-  // tightest window's reset beside its number. Above the sidebar's footer, where Desktop mounted it.
+  // Desktop's sidebar quota (sidebar.tsx): one block per provider. Its tooltip says whether the numbers are used or left. Above the sidebar's footer, where Desktop mounted it.
   function renderSidebarQuota(view, props) {
-    const _ = limits.changed.Version() + clock.Version() + display.Version() + bottomPrefs.Version();
+    const _ = limits.changed.Version() + clock.Version() + display.Version() + bottomPrefs.Version() + gpt.changed.Version();
     // Shown unless the user turned it off: an older store that never held the key keeps its default.
     if (bottomPrefs.Get().showQuota === false) {
       return undefined;
     }
     const entry = limits.want(props.directory ?? routedDir(), Limits.SLOW);
     const now = system.Now();
-    const windows = model.viewWindows(entry.info, now);
-    if (windows.length === 0) {
-      return undefined;
-    }
+    const [, claudeWindows] = claudeFor(props.directory ?? routedDir(), now);
+    const [, gptWindows] = gptFor(props.directory ?? routedDir(), now);
     const mode = display.Get().sidebar ?? "remaining";
-    const most = model.tightest(windows);
     const rows = [
-      ui.row({ key: "head", gap: 6, justify: "between", align: "end", mb: 2 }, [
-        ui.text(f.t("sidebar.title"), { size: 12, weight: "semibold", color: "text-base" }),
-        ui.text(f.t(mode === "used" ? "sidebar.used" : "sidebar.remaining"), { size: 12, color: "text-weak" }),
-      ]),
+      ...sidebarRows("go", f.t("sidebar.title"), model.viewWindows(entry.info, now), now, mode),
+      ...sidebarRows("claude", f.t("claude.name"), claudeWindows, now, mode),
+      ...sidebarRows("gpt", f.t("gpt.name"), gptWindows, now, mode),
     ];
-    for (const w of windows) {
-      const tone = model.usedTone(w);
-      const right = [];
-      // Desktop puts the tightest window's reset beside its number, the number last (`sidebar.tsx`).
-      if (most && most.key === w.key) {
-        const left = w.resetsAt - now;
-        right.push(
-          ui.text(left > 0 ? f.t("sidebar.resets", { duration: model.duration(left) }) : f.t("sidebar.resetsSoon"), {
-            size: 12,
-            color: "text-weak",
-            truncate: true,
-            shrink: true,
-            textAlign: "end",
-          }),
-        );
-      }
-      right.push(
-        ui.text(String(Math.floor(model.shownPercent(w, mode) + 0.5)) + "%", {
-          size: 12,
-          weight: "semibold",
-          tabular: true,
-          textAlign: "end",
-          minW: 30,
-          color: tone === "danger" ? "status-danger" : tone === "warning" ? "status-warning" : "text-strong",
-        }),
-      );
-      rows.push(
-        ui.row({ key: w.key, gap: 8, justify: "between", align: "center" }, [
-          ui.text(f.t("sidebar." + w.key), { size: 12, color: "text-weak", noWrap: true }),
-          ui.row({ gap: 8, align: "center", justify: "end", shrink: true }, right),
-        ]),
-      );
+    if (rows.length === 0) {
+      return undefined;
     }
     return ui.col(
       {
@@ -669,18 +890,64 @@ module.exports = plugin.defineWindow((ctx) => {
         w: "full",
         gap: 4,
         px: 8,
-        pt: 8,
-        pb: 4,
-        radius: 6,
+        py: 8,
+        // The chat area's background, so the block reads apart from the session list above it.
+        fill: "bg-base",
+        border: "border-weak",
+        radius: 8,
         hover: "surface-hover",
         role: "button",
         label: f.t("chip.title"),
+        help: f.t(mode === "used" ? "sidebar.used" : "sidebar.remaining"),
         onPress: () => {
           layout.TogglePanel("usage");
         },
       },
       rows,
     );
+  }
+
+  // A window on one line: short name, bar and share.
+  function barCells(w, mode) {
+    const shown = model.shownPercent(w, mode);
+    return [
+      ui.text(f.t("window." + w.key + ".short"), { size: 12, color: "text-weak", noWrap: true, w: 46 }),
+      ui.col({ grow: 1, shrink: true, minW: 0 }, [
+        // A window near its limit keeps a visible stub, so its colour shows even with nothing left.
+        ui.progressBar({ w: "full", value: Math.max(shown, w.level >= 1 ? 3 : 0), max: 100, tone: model.levelTone(w.level), height: 4 }),
+      ]),
+      ui.text(String(Math.floor(shown + 0.5)) + "%", {
+        size: 12,
+        weight: "semibold",
+        tabular: true,
+        textAlign: "end",
+        w: 34,
+        noWrap: true,
+        color: w.level >= 2 ? "status-danger" : w.level === 1 ? "status-warning" : "text-strong",
+      }),
+    ];
+  }
+
+  // One provider in the sidebar block: its name with the tightest window's reset, then one bar per window; nothing
+  // without windows.
+  function sidebarRows(id, title, windows, now, mode) {
+    if (windows.length === 0) {
+      return [];
+    }
+    const most = model.tightest(windows);
+    const left = most.resetsAt - now;
+    const name = f.t("window." + most.key + ".short");
+    const resets = left > 0 ? f.t("sidebar.windowResets", { window: name, duration: model.duration(left) }) : f.t("sidebar.windowResetsSoon", { window: name });
+    const rows = [
+      ui.row({ key: id + "-head", gap: 8, justify: "between", align: "center", mt: id === "go" ? 0 : 8 }, [
+        ui.text(title, { size: 12, weight: "semibold", color: "text-base", noWrap: true }),
+        ui.text(resets, { size: 11, color: "text-weaker", truncate: true, shrink: true, minW: 0, textAlign: "end" }),
+      ]),
+    ];
+    for (const w of windows) {
+      rows.push(ui.row({ key: id + "-" + w.key, gap: 8, align: "center" }, barCells(w, mode)));
+    }
+    return rows;
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -716,6 +983,7 @@ module.exports = plugin.defineWindow((ctx) => {
       show: () => {
         const _ = limits.changed.Version() + clock.Version() + display.Version();
         limits.want(routedDir(), Limits.SLOW);
+        claudeFor(routedDir(), system.Now());
         return undefined;
       },
     });
@@ -723,7 +991,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // Host without titlebar items: the pill still shows after the titlebar's next rebuild.
   }
   const statsSpec = { id: "stats", title: f.t("stats.title"), width: 320, render: renderStatsPopover };
-  const quotaSpec = { id: "quota", title: f.t("chip.title"), width: 300, render: renderQuotaPopover };
+  const quotaSpec = { id: "quota", title: f.t("section.limits"), width: PopoverLayout.WIDTH, render: renderQuotaPopover };
   if (forkHost) {
     // The app's popover card and material, as Desktop's Popover draws them. Fork-only: official
     // Rune has no `surface` field, so there `popoverCard` draws the card instead (above).
@@ -1051,13 +1319,24 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           disabled: entry.loading,
           onPress: async () => {
-            await limits.refresh(props.directory ?? routedDir() ?? "");
+            const dir = props.directory ?? routedDir() ?? "";
+            await Promise.all([limits.refresh(dir), claude.refresh(dir), gpt.refresh(dir)]);
           },
         }),
       ]),
       ui.divider(),
       panelSection(f.t("section.limits"), report.limitsView(entry, now, true)),
     ];
+    const [claudeReading, claudeWindows] = claudeFor(props.directory ?? routedDir(), now);
+    if (claudeReading) {
+      children.push(ui.divider());
+      children.push(panelSection(f.t("claude.title"), providerBody("claude", claudeReading, claudeWindows, now, display.Get().chip ?? "remaining")));
+    }
+    const [gptReading, gptWindows] = gptFor(props.directory ?? routedDir(), now);
+    if (gptReading) {
+      children.push(ui.divider());
+      children.push(panelSection(f.t("gpt.title"), providerBody("gpt", gptReading, gptWindows, now, display.Get().chip ?? "remaining")));
+    }
     if (props.sessionId) {
       // 本会话统计：放在限额下面，不再重复设置页里已有的全局用量
       const [sessionStats, turn] = statsFor(props.sessionId);

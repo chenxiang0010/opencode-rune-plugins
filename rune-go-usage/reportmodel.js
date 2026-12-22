@@ -146,6 +146,17 @@ M.valuation = function valuation(kind, pricing) {
       free: (usage) => (usage.cost ?? 0) === 0,
     };
   }
+  if (kind === "all") {
+    const charged = M.valuation("console", pricing);
+    const listed = M.valuation("local", pricing);
+    const pick = (usage) => (usage.listed ? listed : charged);
+    return {
+      value: (usage) => pick(usage).value(usage),
+      savings: (usage) => pick(usage).savings(usage),
+      priced: (usage) => pick(usage).priced(usage),
+      free: (usage) => pick(usage).free(usage),
+    };
+  }
   return {
     value: (usage) => listValue(usage.tokens, price(usage)),
     savings: (usage) => cacheSavings(usage.tokens, price(usage)),
@@ -159,15 +170,116 @@ M.valuation = function valuation(kind, pricing) {
 
 // Zen (`opencode`) and Go (`opencode-go`) count as one provider.
 M.OPENCODE = "opencode";
+// Subscriptions read as one provider each, whichever of its ids a model ran through.
+M.CLAUDE = "claude";
+M.GPT = "gpt";
+const FAMILIES = {
+  "opencode-go": M.OPENCODE,
+  "claude-agent": M.CLAUDE,
+  anthropic: M.CLAUDE,
+  openai: M.GPT,
+  "openai-codex": M.GPT,
+};
+// Providers served from this computer or its network read as one: "Local".
+M.LOCAL = "local";
+let localIds = new Set();
+const PRIVATE_HOST = /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local([:/]|$))/i;
+// `providers` is a `GET /api/provider` list; report.js passes it on each render.
+M.setProviders = function setProviders(providers) {
+  localIds = new Set(vals(providers).filter((p) => isTable(p) && isTable(p.settings) && PRIVATE_HOST.test(String(p.settings.baseURL ?? ""))).map((p) => p.id));
+};
 M.providerKey = function providerKey(providerID) {
-  return providerID === "opencode-go" ? M.OPENCODE : providerID;
+  return FAMILIES[providerID] ?? (localIds.has(providerID) ? M.LOCAL : providerID);
+};
+
+/**
+ * One report from several sources over the same UTC days. With a Console report, OpenCode's own usage comes from it
+ * (every device, as charged) and is left out of this computer's; without one, this computer's counts whole. `files`
+ * is a list of usages per day, read from Codex's and Claude Code's own files. Everything that is not the Console's is marked `listed`: valued at list price.
+ */
+M.merge = function merge(starts, consoleReport, localReport, files) {
+  const at = (report, from) => (report ? report.perDay[report.starts.indexOf(from)] : undefined);
+  const byModel = {};
+  const whole = { steps: 0, sessions: 0, activeDays: 0, streak: 0, models: [], tools: { mode: "none" } };
+  const perDay = starts.map((from, day) => {
+    const models = [];
+    const add = (usage, listed) => models.push({ ...usage, listed: listed });
+    const charged = at(consoleReport, from);
+    for (const usage of vals(charged ? charged.models : undefined)) {
+      add(usage, false);
+    }
+    const local = at(localReport, from);
+    for (const usage of vals(isTable(local) ? local.models : undefined)) {
+      if (!consoleReport || M.providerKey(usage.model.providerID) !== M.OPENCODE) {
+        add(usage, true);
+      }
+    }
+    for (const usage of vals(files ? files[day] : undefined)) {
+      add(usage, true);
+    }
+    let steps = 0;
+    for (const usage of models) {
+      const t = usage.tokens;
+      const key = [usage.listed, usage.model.providerID, usage.model.id, usage.model.variant ?? ""].join("\0");
+      let sum = byModel[key];
+      if (!sum) {
+        sum = { model: usage.model, listed: usage.listed, steps: 0, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } };
+        byModel[key] = sum;
+        whole.models.push(sum);
+      }
+      steps += usage.steps ?? 0;
+      sum.steps += usage.steps ?? 0;
+      sum.cost += usage.cost ?? 0;
+      sum.tokens.input += t.input ?? 0;
+      sum.tokens.output += t.output ?? 0;
+      sum.tokens.reasoning += t.reasoning ?? 0;
+      sum.tokens.cache.read += t.cache.read ?? 0;
+      sum.tokens.cache.write += t.cache.write ?? 0;
+    }
+    whole.steps += steps;
+    whole.activeDays += steps > 0 ? 1 : 0;
+    whole.streak = steps > 0 ? whole.streak + 1 : 0;
+    return { steps: steps, models: models };
+  });
+  return { whole: whole, perDay: perDay, starts: starts, count: starts.length };
+};
+
+// The provider families a report has usage from.
+M.providersIn = function providersIn(report) {
+  const keys = [];
+  for (const usage of isTable(report) ? vals(report.whole.models) : []) {
+    const key = M.providerKey(usage.model.providerID);
+    if (!keys.includes(key)) {
+      keys.push(key);
+    }
+  }
+  return keys;
+};
+
+// The report with only the chosen provider families. Sessions and tools are not split by provider, so tools go.
+M.only = function only(report, chosen) {
+  const keep = (usage) => chosen.includes(M.providerKey(usage.model.providerID));
+  let steps = 0;
+  let activeDays = 0;
+  let streak = 0;
+  const perDay = report.perDay.map((day) => {
+    const models = isTable(day) ? vals(day.models).filter(keep) : [];
+    const n = models.reduce((sum, usage) => sum + (usage.steps ?? 0), 0);
+    steps += n;
+    activeDays += models.length > 0 ? 1 : 0;
+    streak = models.length > 0 ? streak + 1 : 0;
+    return { steps: n, models: models };
+  });
+  const whole = { ...report.whole, models: vals(report.whole.models).filter(keep), steps: steps, activeDays: activeDays, streak: streak, tools: { mode: "none" } };
+  return { whole: whole, perDay: perDay, starts: report.starts, count: report.count ?? report.starts.length, range: report.range, utc: report.utc };
 };
 
 M.measure = function measure(usage, metric, valuation) {
   return metric === "tokens" ? M.processed(usage.tokens) : valuation.value(usage);
 };
 
-// One series per provider across the buckets, largest first; past `max` providers the rest fold into "other".
+// One series per provider across the buckets, largest first; past `max` providers the rest fold into "other",
+// except Claude and GPT, which always keep their own.
 M.providerSeries = function providerSeries(stats, count, metric, valuation, max) {
   const limit = max ?? 3;
   const byProvider = {};
@@ -201,7 +313,7 @@ M.providerSeries = function providerSeries(stats, count, metric, valuation, max)
   const other = new Array(count).fill(0);
   let otherTotal = 0;
   for (const [i0, series] of all.entries()) {
-    if (i0 + 1 <= limit) {
+    if (i0 + 1 <= limit || series.key === M.CLAUDE || series.key === M.GPT) {
       kept.push(series);
     } else {
       for (const [j, v] of series.values.entries()) {
@@ -210,7 +322,9 @@ M.providerSeries = function providerSeries(stats, count, metric, valuation, max)
       }
     }
   }
-  kept.push({ key: "other", values: other, total: otherTotal });
+  if (otherTotal > 0) {
+    kept.push({ key: "other", values: other, total: otherTotal });
+  }
   return kept;
 };
 
@@ -285,7 +399,7 @@ M.modelRows = function modelRows(stats, valuation) {
 };
 
 M.totals = function totals(stats, valuation) {
-  const sum = { processed: 0, cachedInput: 0, uncachedInput: 0, output: 0, reasoning: 0, cacheWrite: 0, value: 0, savings: 0 };
+  const sum = { processed: 0, cachedInput: 0, uncachedInput: 0, output: 0, reasoning: 0, cacheWrite: 0, value: 0, listed: 0, savings: 0 };
   for (const usage of isTable(stats) && isTable(stats.models) ? vals(stats.models) : []) {
     const t = usage.tokens;
     sum.processed += M.processed(t);
@@ -295,6 +409,7 @@ M.totals = function totals(stats, valuation) {
     sum.reasoning += t.reasoning ?? 0;
     sum.cacheWrite += t.cache.write ?? 0;
     sum.value += valuation.value(usage);
+    sum.listed += usage.listed ? valuation.value(usage) : 0;
     sum.savings += valuation.savings(usage);
   }
   return sum;

@@ -8,7 +8,11 @@
 const ui = require("@opencode/ui");
 const model = require("./model");
 const rm = require("./reportmodel");
+const Codex = require("./codexusage");
+const ClaudeCode = require("./claudeusage");
+const Claude = require("./claude");
 const chart = require("./chart");
+const providerIcon = require("./providericons");
 const consoleLib = require("./console");
 const Limits = require("./limits");
 
@@ -28,7 +32,9 @@ const BLOCK = Object.freeze({ gap: 10 });
 
 // Desktop's first series is its chart blue; `status-info` is the palette's bright blue (the
 // avatar blue resolves darker, and the theme's accent foreground isn't in Theme.Resolve at all).
-const SERIES = ["status-info", "avatar-orange", "avatar-green"];
+const SERIES = ["status-info", "avatar-orange", "avatar-green", "status-warning"];
+// T3 Code's brand colours (usageProviders.ts); a hex is used as it is, anything else is a theme token.
+const BRAND = { opencode: "#5b9bbd", claude: "#d97757", gpt: "text-strong", local: "#4d9f8a" };
 // report.tsx's TypeBar: input, cache and write are the text colour at 78, 34 and 20 percent; output
 // is the series blue and reasoning the same blue at 55 percent.
 const TYPE_COLORS = {
@@ -95,9 +101,45 @@ M.new = function create(ctx, deps) {
   // A fresh id per plugin instance: a hot reload restarts the half while the view's memo cache keeps
   // entries whose image handles the old half released, and an unchanged version would show a blank chart.
   const instance = system.RandomId();
+  const GO_NAME = f.t("report.breadcrumb.provider");
   const commands = ctx.GetService("Commands");
   const con = consoleLib.new(ctx);
   const changed = ctx.CreateSignal();
+  // The last figures read, kept so the report opens with them while fresh ones load. Counts only.
+  const store = ctx.GetService("Store");
+  const kept = {};
+  function keptValue(name) {
+    kept[name] = kept[name] ?? { value: store.Value("cache-" + name, ""), parsed: undefined, text: "" };
+    return kept[name];
+  }
+  function recall(name) {
+    const k = keptValue(name);
+    const text = k.value.Get();
+    if (text !== k.text) {
+      k.text = text;
+      try {
+        k.parsed = text === "" ? undefined : JSON.parse(text);
+      } catch (e) {
+        k.parsed = undefined;
+      }
+    }
+    return k.parsed;
+  }
+  function remember(name, data) {
+    keptValue(name).value.Set(data === undefined ? "" : JSON.stringify(data));
+  }
+  const codex = Codex.new(ctx, () => {
+    if (codex.rows) {
+      remember("codex", codex.rows);
+    }
+    changed.Fire();
+  });
+  const claudeCode = ClaudeCode.new(ctx, () => {
+    if (claudeCode.rows) {
+      remember("claudecode", claudeCode.rows);
+    }
+    changed.Fire();
+  });
   const keyEditor = ctx.CreateEditor("");
   let disposed = false;
   ctx.Disposing.Connect(() => {
@@ -106,8 +148,10 @@ M.new = function create(ctx, deps) {
 
   const state = {
     range: "month",
-    source: undefined, // undefined: Console when connected, else this computer
+    source: undefined, // all | local | console; undefined: all when the Console is connected, else this computer
+    merged: undefined, // the last "all" report and the parts it was made of
     view: "tokens", // tokens | cost | limits
+    picked: [], // the provider families shown; empty: all of them
     breakdown: "model",
     // This computer's report.
     localReport: undefined,
@@ -115,7 +159,7 @@ M.new = function create(ctx, deps) {
     localLoading: false,
     localFailed: false,
     localGen: 0,
-    // The Console export, per range.
+    // The Console history (all ranges come from it) and the reports made from it.
     consoleReports: {},
     consoleLoading: false,
     consoleError: undefined,
@@ -137,22 +181,33 @@ M.new = function create(ctx, deps) {
     }
     return report.__guIdentity;
   }
-  // Colour follows the provider, never its rank: each keeps the slot it first got for the window's life.
-  const slots = {};
-  let slotCount = 0;
+  // Colour follows the provider, never its rank; providers without a colour of their own share the last.
   function colorFor(key) {
     if (key === "other") {
       return "text-weaker";
     }
-    if (slots[key] === undefined) {
-      slots[key] = slotCount % SERIES.length;
-      slotCount += 1;
+    return BRAND[key] ?? SERIES[3];
+  }
+  function resolveColor(color) {
+    return color.startsWith("#") ? color : theme.Resolve(color);
+  }
+  const iconCache = {};
+  // The provider's mark, or a dot of its series colour where there is none.
+  function mark(key, size) {
+    const dark = theme.IsDark() !== false;
+    const ink = theme.Resolve("text-strong").slice(0, 7);
+    const id = key + ":" + dark + ":" + ink;
+    if (!(id in iconCache)) {
+      const svg = providerIcon(key, ink, dark);
+      iconCache[id] = svg ? images.FromSvg(svg) : undefined;
     }
-    return SERIES[slots[key]];
+    return iconCache[id]
+      ? ui.image({ image: iconCache[id], w: size, h: size, fit: "contain", label: key })
+      : ui.box({ w: size - 4, h: size - 4, radius: size, fill: colorFor(key) });
   }
 
   function source() {
-    return state.source ?? (con.connected() ? "console" : "local");
+    return state.source ?? (con.connected() ? "all" : "local");
   }
 
   function directory() {
@@ -161,17 +216,123 @@ M.new = function create(ctx, deps) {
   }
 
   function exportRange() {
-    if (source() !== "console") {
+    if (source() === "local") {
       return undefined;
     }
     return state.range === "week" ? "7d" : state.range === "month" ? "30d" : state.range === "quarter" ? "90d" : undefined;
   }
 
-  function currentReport() {
-    if (source() === "console") {
-      return con.connected() ? state.consoleReports[exportRange() ?? ""] : undefined;
+  function dayCount() {
+    return state.range === "week" ? 7 : state.range === "month" ? 30 : 90;
+  }
+
+  // The Console report of a range, made from the kept history.
+  function consoleReport(range) {
+    const history = recall("console-history");
+    if (!range || !history) {
+      return undefined;
     }
-    return state.localReport;
+    const count = range === "7d" ? 7 : range === "30d" ? 30 : 90;
+    const id = history.at + ":" + Math.floor(system.Now() / DAY);
+    let made = state.consoleReports[range];
+    if (!made || made.id !== id) {
+      const report = consoleLib.toStats(history.rows, count, system.Now());
+      report.count = count;
+      report.range = range;
+      made = { id: id, report: report };
+      state.consoleReports[range] = made;
+    }
+    return made.report;
+  }
+
+  function forgetConsole() {
+    clear(state.consoleReports);
+    remember("console-history", undefined);
+  }
+
+  // This computer's report, when the one loaded has the days the source needs: UTC beside the Console, else local.
+  function localReport(utc) {
+    return state.localReport && state.localReport.utc === utc ? state.localReport : undefined;
+  }
+
+  // Codex's own files count only where ChatGPT is connected in OpenCode.
+  function codexRows() {
+    return deps.gptLinked(directory()) ? codex.rows ?? recall("codex") : undefined;
+  }
+
+  // Claude Code's own files count only where OpenCode's Claude Agent is set up: its folder, else undefined.
+  function claudeFolder() {
+    const [, providers] = catalog();
+    return providers.some((p) => p.id === Claude.PROVIDER) ? Claude.folderOf({ data: providers }) : undefined;
+  }
+
+  function claudeRows() {
+    return claudeFolder() !== undefined ? claudeCode.rows ?? recall("claudecode") : undefined;
+  }
+
+  // OpenCode from the Console, the other providers from this computer, GPT also from Codex and Claude also from Claude
+  // Code, as far as each has loaded.
+  function mergedReport() {
+    const charged = con.connected() ? consoleReport(exportRange()) : undefined;
+    const loaded = localReport(true);
+    const local = loaded && loaded.range === state.range ? loaded : undefined;
+    // Without the Console's half, this computer's OpenCode usage would stand in for it and then jump.
+    if (con.connected() && !charged && state.consoleError === undefined) {
+      return undefined;
+    }
+    if (!charged && !local) {
+      return undefined;
+    }
+    const starts = (local ?? charged).starts;
+    const rows = codexRows();
+    const claude = claudeRows();
+    const last = state.merged;
+    if (last && last.charged === charged && last.local === local && last.rows === rows && last.claude === claude) {
+      return last.report;
+    }
+    const days = [rows, claude].filter(Boolean).map((list) => Codex.perDay(list, starts));
+    const report = rm.merge(starts, charged, local, starts.map((_, i) => days.flatMap((d) => d[i])));
+    report.range = state.range;
+    state.merged = { charged: charged, local: local, rows: rows, claude: claude, report: report };
+    return report;
+  }
+
+  function currentReport() {
+    if (source() === "all") {
+      return mergedReport();
+    }
+    if (source() === "console") {
+      return con.connected() ? consoleReport(exportRange()) : undefined;
+    }
+    return localReport(false);
+  }
+
+  // Every provider the report or the limits can show; OpenCode first after the report's own.
+  function knownProviders(full, others) {
+    return [...new Set([...rm.providersIn(full), rm.OPENCODE, ...others.map((p) => p.id)])];
+  }
+
+  // The chosen providers among those; none of them means all.
+  function chosen(known) {
+    return state.picked.filter((key) => known.includes(key));
+  }
+
+  // The report the page and the CSV show: the loaded one, narrowed to the chosen providers.
+  function shownReport() {
+    const full = currentReport();
+    if (!full) {
+      return undefined;
+    }
+    // A chosen provider with no usage here shows an empty report, never everyone else's figures.
+    const keys = chosen(knownProviders(full, deps.providers(directory(), system.Now())));
+    if (keys.length === 0) {
+      return full;
+    }
+    const id = [...keys].sort().join(",");
+    if (!full.__only || full.__only.id !== id) {
+      full.__only = { id: id, report: rm.only(full, keys) };
+    }
+    return full.__only.report;
   }
 
   async function stats(from, to, tools) {
@@ -184,14 +345,16 @@ M.new = function create(ctx, deps) {
   }
 
   // Reads this computer's report: the whole range once and each bucket, six at a time. Async.
-  async function loadLocal(range, key) {
+  async function loadLocal(range, key, utc) {
     state.localLoading = true;
     state.localFailed = false;
     state.localGen += 1;
     const gen = state.localGen;
     changed.Fire();
     const now = system.Now();
-    const list = rm.buckets(range, now);
+    const list = utc
+      ? consoleLib.utcDays(dayCount(), now).map((day) => ({ from: day.from, to: Math.min(day.from + DAY, now) }))
+      : rm.buckets(range, now);
     const perDay = [];
     let whole = undefined;
     let pending = 1;
@@ -236,33 +399,37 @@ M.new = function create(ctx, deps) {
       state.localFailed = true;
     } else {
       const starts = list.map((b) => b.from);
-      state.localReport = { whole: whole, perDay: perDay, starts: starts, range: range, count: list.length };
+      state.localReport = { whole: whole, perDay: perDay, starts: starts, range: range, count: list.length, utc: utc };
     }
     state.localKey = key;
     changed.Fire();
   }
 
-  // Reads the Console export for a range. Async.
-  async function loadConsole(range, refresh) {
+  // Brings the Console history up to date: all of it the first time, the last week afterwards. Async.
+  async function loadConsole(refresh) {
+    const history = recall("console-history");
+    if (!refresh && history && system.Now() - history.at < SETTLED) {
+      return;
+    }
     state.consoleLoading = true;
     state.consoleError = undefined;
     changed.Fire();
+    const range = consoleLib.rangeFor(history, system.Now());
+    const started = system.Now();
     const result = await con.export(range, refresh);
+    console.log("usage: Console export " + range + " took " + ((system.Now() - started) / 1000).toFixed(1) + " s");
     state.consoleLoading = false;
     if (disposed) {
       return;
     }
     if (!result.ok || typeof result.csv !== "string") {
       state.consoleError = result.error ?? "server";
-      if (result.error === "disconnected" || result.error === "unauthorized" || result.error === "forbidden") {
-        clear(state.consoleReports);
+      // A key that could not be unlocked this time keeps what was read before.
+      if (!con.connected() || result.error === "unauthorized" || result.error === "forbidden") {
+        forgetConsole();
       }
     } else {
-      const count = range === "7d" ? 7 : range === "30d" ? 30 : 90;
-      const report = consoleLib.toStats(consoleLib.parse(result.csv), count, result.updatedAt ?? system.Now());
-      report.count = count;
-      report.range = range;
-      state.consoleReports[range] = report;
+      remember("console-history", consoleLib.mergeHistory(history, consoleLib.parse(result.csv), range, result.updatedAt ?? system.Now()));
     }
     changed.Fire();
   }
@@ -272,14 +439,23 @@ M.new = function create(ctx, deps) {
     task.spawn(async () => {
       await limits.refresh(dir ?? "");
     });
-    if (source() === "console") {
+    if (source() !== "local") {
       const range = exportRange();
       if (range && con.connected()) {
         task.spawn(async () => {
-          await loadConsole(range, true);
+          await loadConsole(true);
         });
       }
-      return;
+      if (source() === "console") {
+        return;
+      }
+      if (deps.gptLinked(dir)) {
+        codex.want(true);
+      }
+      const folder = claudeFolder();
+      if (folder !== undefined) {
+        claudeCode.want(folder, true);
+      }
     }
     clear(bucketCache);
     state.localKey = "";
@@ -288,17 +464,30 @@ M.new = function create(ctx, deps) {
 
   // Called from a render: schedules what the current choices need, never awaits.
   function ensure() {
-    if (source() === "local") {
-      const list = rm.buckets(state.range, system.Now());
-      const key = state.range + ":" + String(list[0].from);
+    const src = source();
+    if (src === "all" && deps.gptLinked(directory())) {
+      codex.want(false);
+    }
+    if (src === "all") {
+      const folder = claudeFolder();
+      if (folder !== undefined) {
+        claudeCode.want(folder, false);
+      }
+    }
+    if (src !== "console") {
+      const utc = src === "all";
+      const range = state.range;
+      const from = utc ? consoleLib.utcDays(dayCount(), system.Now())[0].from : rm.buckets(range, system.Now())[0].from;
+      const key = (utc ? "utc:" : "") + range + ":" + String(from);
       if (key !== state.localKey && !state.localLoading) {
         state.localLoading = true;
         task.defer(async () => {
           state.localLoading = false;
-          await loadLocal(state.range, key);
+          await loadLocal(range, key, utc);
         });
       }
-    } else {
+    }
+    if (src !== "local") {
       const range = exportRange();
       const key = (range ?? "") + ":" + String(con.version());
       if (range && con.connected() && key !== state.consoleKey && !state.consoleLoading) {
@@ -306,7 +495,7 @@ M.new = function create(ctx, deps) {
         state.consoleLoading = true;
         task.defer(async () => {
           state.consoleLoading = false;
-          await loadConsole(range, false);
+          await loadConsole(false);
         });
       }
     }
@@ -314,11 +503,22 @@ M.new = function create(ctx, deps) {
 
   // Names and list prices, from the server's model and provider lists (cached reads, safe in a render).
   // Returns [models, providers].
+  // A read that failed (the server not up yet) stays failed until its version changes: try again, later each time.
+  let catalogRead = 1;
+  let catalogRetry = false;
   function catalog() {
     const dir = directory();
     const q = dir ? "?location%5Bdirectory%5D=" + server.EncodeUri(dir) : "";
-    const models = server.Resource("/api/model" + q, 1);
-    const providers = server.Resource("/api/provider" + q, 1);
+    const models = server.Resource("/api/model" + q, catalogRead);
+    const providers = server.Resource("/api/provider" + q, catalogRead);
+    if ((models.status === "error" || providers.status === "error") && !catalogRetry && catalogRead < 8) {
+      catalogRetry = true;
+      task.delay(Math.min(30, 2 ** catalogRead), () => {
+        catalogRetry = false;
+        catalogRead += 1;
+        changed.Fire();
+      });
+    }
     const m = models.json && isTable(models.json.data) ? vals(models.json.data) : [];
     const p = providers.json && isTable(providers.json.data) ? vals(providers.json.data) : [];
     return [m, p];
@@ -391,7 +591,8 @@ M.new = function create(ctx, deps) {
     return ui.col({ key: w.key, gap: 6 }, rows);
   }
 
-  function bannerView(windows, now) {
+  // `name` says whose limit it is where several providers are shown.
+  function bannerView(windows, now, name) {
     // Desktop's banner: the tightest window, when it is limited or close (`panel.tsx` banner).
     const top = model.tightest(windows);
     if (!top || (!top.limited && top.level < 1)) {
@@ -399,13 +600,13 @@ M.new = function create(ctx, deps) {
     }
     const danger = top.limited;
     const body = danger
-      ? f.t("banner.limited.body", { duration: model.duration(top.resetsAt - now) })
+      ? f.t(name === undefined || name === GO_NAME ? "banner.limited.body" : "banner.limited.other", { duration: model.duration(top.resetsAt - now) })
       : top.runsOutAt !== undefined
         ? f.t("banner.close.body", { percent: Math.floor(top.used + 0.5), duration: model.duration(top.runsOutAt - now) })
         : f.t("banner.close.reset", { percent: Math.floor(top.used + 0.5), duration: model.duration(top.resetsAt - now) });
     return ui.row(
       {
-        key: "gu-banner",
+        key: "gu-banner" + (name ?? ""),
         gap: 10,
         pad: 10,
         radius: 8,
@@ -416,7 +617,7 @@ M.new = function create(ctx, deps) {
       [
         ui.icon(danger ? "circle-ban-sign" : "warning", { size: 16, color: danger ? "status-danger" : "status-warning" }),
         ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, [
-          ui.text(f.t(danger ? "banner.limited" : "banner.close", { window: f.t("window." + top.key + ".adj") }), {
+          ui.text((name === undefined ? "" : name + ": ") + f.t(danger ? "banner.limited" : "banner.close", { window: f.t("window." + top.key + ".adj") }), {
             size: 12,
             weight: "semibold",
             color: "text-strong",
@@ -428,8 +629,25 @@ M.new = function create(ctx, deps) {
     );
   }
 
-  function banner(entry, now) {
-    return bannerView(model.viewWindows(entry.info, now), now);
+  function banner(entry, now, name) {
+    return bannerView(model.viewWindows(entry.info, now), now, name);
+  }
+
+  // Claude's or GPT's windows, drawn as Go's are.
+  function providerLimits(p, now) {
+    const children = [ui.text(p.title, H2)];
+    const bannerNode = bannerView(p.windows, now, p.name);
+    if (bannerNode) {
+      children.push(bannerNode);
+    }
+    const rows = p.windows.map((w) => windowRow(w, now));
+    if (p.note !== undefined) {
+      rows.push(ui.text(p.note, WEAK, { wrap: true }));
+    } else if (rows.length === 0) {
+      rows.push(ui.shimmer(f.t(p.id + ".loading"), WEAK));
+    }
+    children.push(ui.col(CARD, { gap: 16 }, rows));
+    return ui.col({ key: "gu-limits-" + p.id, gap: 12 }, children);
   }
 
   function limitsView(entry, now, plain) {
@@ -511,6 +729,8 @@ M.new = function create(ctx, deps) {
       const result = await con.connect(keyEditor.Text());
       state.connecting = false;
       if (result.ok) {
+        // Another key may see another workspace.
+        forgetConsole();
         keyEditor.SetText("");
         state.source = "console";
       } else {
@@ -577,7 +797,7 @@ M.new = function create(ctx, deps) {
     const image = view.Memo("gu-chart-image", version, () => {
       const data = [];
       for (const s of series) {
-        data.push({ key: s.key, color: theme.Resolve(colorFor(s.key)), values: s.values });
+        data.push({ key: s.key, color: resolveColor(colorFor(s.key)), values: s.values });
       }
       const [svg, ticks, top] = chart.svg(data, count, theme.Resolve("border-base"));
       if (state.chartImage !== undefined && state.chartImage !== null) {
@@ -674,9 +894,19 @@ M.new = function create(ctx, deps) {
         const v = s.values[hover - 1] ?? 0;
         lines.push(
           ui.row({ gap: 6, align: "center" }, [
-            ui.box({ w: 6, h: 6, radius: 3, fill: colorFor(s.key) }),
+            mark(s.key, 12),
             ui.text(providerName(s.key), { size: 11, color: "text-weak", grow: 1, shrink: true, truncate: true }),
             ui.text(format(v), { size: 11, color: "text-strong", tabular: true }),
+          ]),
+        );
+      }
+      if (series.length > 1) {
+        const total = series.reduce((sum, s) => sum + (s.values[hover - 1] ?? 0), 0);
+        lines.push(
+          ui.divider({ key: "gu-tip-line" }),
+          ui.row({ gap: 6, align: "center" }, [
+            ui.text(f.t("report.total"), { size: 11, color: "text-weak", grow: 1 }),
+            ui.text(format(total), { size: 11, color: "text-strong", tabular: true }),
           ]),
         );
       }
@@ -735,16 +965,17 @@ M.new = function create(ctx, deps) {
 
   function render(view, _props) {
     const now = system.Now();
+    // The export counts whole UTC days: no past-24-hours view.
+    if (source() !== "local" && state.range === "day") {
+      state.range = "week";
+    }
     ensure();
     const dir = directory();
     const entry = limits.want(dir, Limits.FAST);
     const src = source();
     const consoleConnected = con.connected();
-    // The export counts whole UTC days: no past-24-hours view.
-    if (src === "console" && state.range === "day") {
-      state.range = "week";
-    }
     const [models, providers] = catalog();
+    rm.setProviders(providers);
     function pricing(providerID, id) {
       return rm.priceOf(models, providerID, id);
     }
@@ -762,6 +993,10 @@ M.new = function create(ctx, deps) {
         return f.t("report.other");
       } else if (id === rm.OPENCODE) {
         return f.t("provider.opencode");
+      } else if (id === rm.LOCAL) {
+        return f.t("provider.local");
+      } else if (id === rm.CLAUDE || id === rm.GPT) {
+        return f.t(id + ".name");
       }
       for (const p of providers) {
         if (p.id === id) {
@@ -779,12 +1014,14 @@ M.new = function create(ctx, deps) {
       return m ? m[1] + asciiUpper(m[2]) : text;
     }
     const format = metric === "cost" ? f.money : compactUpper;
-    const report = src === "console" ? (consoleConnected ? state.consoleReports[exportRange() ?? ""] : undefined) : state.localReport;
-    const loading = src === "console" ? state.consoleLoading : state.localLoading;
+    const full = currentReport();
+    const report = shownReport();
+    const loading =
+      src === "console" ? state.consoleLoading : src === "local" ? state.localLoading : state.localLoading || state.consoleLoading || codex.loading || claudeCode.loading;
 
     // Header controls.
     const rangeOptions = [];
-    for (const r of src === "console" ? ["week", "month", "quarter"] : ["day", "week", "month", "quarter"]) {
+    for (const r of src !== "local" ? ["week", "month", "quarter"] : ["day", "week", "month", "quarter"]) {
       rangeOptions.push({ value: r, label: f.t("report.range." + r) });
     }
     const controlRow = [
@@ -793,6 +1030,7 @@ M.new = function create(ctx, deps) {
         "gu-source",
         src,
         [
+          { value: "all", label: f.t("report.source.all") },
           { value: "local", label: f.t("report.source.local") },
           { value: "console", label: f.t("report.source.console") },
         ],
@@ -848,9 +1086,9 @@ M.new = function create(ctx, deps) {
     const crumbs = [
       ui.text(f.t("report.title"), WEAK),
       ui.text("/", WEAKER),
-      ui.text(f.t("report.breadcrumb.provider"), BODY, { weight: "medium" }),
+      ui.text(f.t(src === "all" ? "report.breadcrumb.all" : "report.breadcrumb.provider"), BODY, { weight: "medium" }),
     ];
-    if (workspace) {
+    if (workspace && src !== "all") {
       crumbs.push(ui.text("/", WEAKER));
       crumbs.push(ui.text(workspace.name ?? workspace.id, WEAK, { truncate: true }));
     }
@@ -859,17 +1097,56 @@ M.new = function create(ctx, deps) {
     // Desktop's filter bar ends in a hairline (`styles.css .gr-bar` border-bottom).
     body.push(ui.divider());
 
+    // Claude and GPT where they are set up: `{ id, name, title, windows, note }`.
+    const others = deps.providers(dir, now);
+    // The provider filter: one press shows that provider, more presses add or remove, "All" clears.
+    const known = knownProviders(full, others);
+    const picked = chosen(known);
+    const shows = (key) => picked.length === 0 || picked.includes(key);
+    if (known.length > 1) {
+      const button = (key, label, on, press) => {
+        const node = ui.button({
+          key: "gu-provider:" + key,
+          text: label,
+          size: "small",
+          variant: on ? "neutral" : "ghost-muted",
+          onPress: () => {
+            press();
+            state.hover = undefined;
+            changed.Fire();
+          },
+        });
+        return key === "*" ? node : ui.row({ key: "gu-chip:" + key, gap: 2, align: "center" }, [mark(key, 14), node]);
+      };
+      body.push(
+        ui.row({ key: "gu-providers", gap: 4, wrap: true, align: "center" }, [
+          button("*", f.t("report.filter.all"), picked.length === 0, () => {
+            state.picked = [];
+          }),
+          ...known.map((key) =>
+            button(key, providerName(key), picked.includes(key), () => {
+              const next = picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key];
+              state.picked = next.length === known.length ? [] : next;
+            }),
+          ),
+        ]),
+      );
+    }
     if (state.view === "limits") {
-      body.push(limitsView(entry, now));
-    } else {
-      const bannerNode = banner(entry, now);
-      if (bannerNode) {
-        body.push(bannerNode);
+      if (others.length > 0 && shows(rm.OPENCODE)) {
+        body.push(ui.text(GO_NAME, H2));
       }
+      if (shows(rm.OPENCODE)) {
+        body.push(limitsView(entry, now));
+      }
+      for (const p of others.filter((p) => shows(p.id))) {
+        body.push(providerLimits(p, now));
+      }
+    } else {
       if (src === "console" && !consoleConnected) {
         body.push(connectCard(view));
       }
-      if (src === "console" && consoleConnected && state.consoleError !== undefined) {
+      if (src !== "local" && consoleConnected && state.consoleError !== undefined) {
         body.push(
           ui.col(CARD, { fill: "status-danger-bg", border: "status-danger" }, [
             ui.text(f.t("console.failed"), H2),
@@ -880,8 +1157,17 @@ M.new = function create(ctx, deps) {
       if (src === "console" && consoleConnected && !report && state.consoleLoading) {
         body.push(ui.shimmer(f.t("console.loading"), WEAK));
       }
-      if (src === "local" && state.localFailed) {
+      if (src !== "console" && state.localFailed) {
         body.push(ui.text(f.t("stats.error"), WEAK));
+      }
+      if (src === "all" && codex.failed && deps.gptLinked(dir)) {
+        body.push(ui.text(f.t("report.codex.failed"), WEAK, { wrap: true }));
+      }
+      if (src === "all" && claudeCode.failed && claudeFolder() !== undefined) {
+        body.push(ui.text(f.t("report.claudecode.failed"), WEAK, { wrap: true }));
+      }
+      if (src === "local" && state.localFailed) {
+        // The message above is all there is.
       } else if (report) {
         const whole = report.whole;
         const sum = rm.totals(whole, valuation);
@@ -904,26 +1190,30 @@ M.new = function create(ctx, deps) {
             return i18n.Date(from, "time");
           }
           // Console buckets are UTC days: noon UTC names the same calendar day in any zone within 12 h.
-          return i18n.Date(src === "console" ? from + DAY / 2 : from, "monthDay");
+          return i18n.Date(src !== "local" ? from + DAY / 2 : from, "monthDay");
         }
 
         const sub =
-          src === "console"
+          src === "all" || (src === "local" && picked.length > 0)
+            ? f.t("report.requests", { count: whole.steps }) +
+              (metric === "cost" ? " · " + f.t("report.split", { charged: f.money(sum.value - sum.listed), listed: f.money(sum.listed) }) : "")
+            : src === "console"
             ? f.t("report.requests", { count: whole.steps ?? 0 }) + " · " + f.t("report.people", { count: whole.sessions ?? 0 })
             : f.t("report.sessions", { count: whole.sessions ?? 0 }) + " · " + f.t("report.prompts", { count: whole.prompts ?? 0 });
         const chartTitle =
-          src === "console" && metric === "cost"
-            ? f.t("report.chart.charged.daily")
+          src !== "local" && metric === "cost"
+            ? f.t(src === "all" ? "report.chart.mixed.daily" : "report.chart.charged.daily")
             : f.t("report.chart." + metric + "." + (hourly ? "hourly" : "daily"));
-        // The legend only names the chart's series: provider totals, shares and values are
-        // already in the headline and the Totals.
+        // The legend names the chart's series; with every provider together it also gives each one's total.
         const legend = [];
         for (const s of series) {
           legend.push(
             ui.row({ key: s.key, gap: 6, align: "center" }, [
-              ui.box({ w: 8, h: 8, radius: 4, fill: colorFor(s.key) }),
+              mark(s.key, 14),
+              ui.box({ w: 8, h: 2, radius: 1, fill: colorFor(s.key) }),
               ui.text(providerName(s.key), WEAK),
-            ]),
+              src === "all" ? ui.text(format(s.total), BODY, { weight: "medium", tabular: true }) : undefined,
+            ].filter((node) => node !== undefined)),
           );
         }
         body.push(
@@ -964,11 +1254,8 @@ M.new = function create(ctx, deps) {
           tile(f.t("report.cached"), compactUpper(sum.cachedInput)),
           tile(f.t("report.uncached"), compactUpper(sum.uncachedInput)),
           tile(f.t("report.output"), compactUpper(sum.output + sum.reasoning)),
-          tile(
-            f.t(src === "console" ? "report.charged" : "report.value"),
-            f.money(sum.value),
-            f.t(src === "console" ? "report.charged.hint" : "report.value.hint"),
-          ),
+          ...(src === "local" ? [] : [tile(f.t("report.charged"), f.money(sum.value - sum.listed), f.t("report.charged.hint"))]),
+          ...(src === "console" ? [] : [tile(f.t("report.value"), f.money(src === "all" ? sum.listed : sum.value), f.t("report.value.hint"))]),
           tile(f.t("report.savings"), f.money(sum.savings), f.t("report.savings.hint")),
         ];
         const totalHitRate = rm.cacheHitRate(sum.cachedInput, sum.uncachedInput, sum.cacheWrite);
@@ -1065,7 +1352,7 @@ M.new = function create(ctx, deps) {
             const valueText = !row.priced
               ? f.t("report.unpriced")
               : row.free
-                ? f.t(src === "console" ? "report.included" : "report.free")
+                ? f.t(src === "local" && family !== rm.CLAUDE && family !== rm.GPT ? "report.free" : "report.included")
                 : f.money(row.value);
             rows.push(
               tableRow(
@@ -1201,7 +1488,7 @@ M.new = function create(ctx, deps) {
         }
 
         // Note.
-        let note = f.t(src === "console" ? "report.note.console" : "report.note");
+        let note = f.t(src === "local" ? "report.note" : src === "all" ? "report.note.all" : "report.note.console");
         note += " " + f.t("stat.days", { count: whole.activeDays ?? 0 });
         if ((whole.streak ?? 0) > 1) {
           note += " · " + f.t("stat.streak", { count: whole.streak });
@@ -1217,7 +1504,7 @@ M.new = function create(ctx, deps) {
                 size: "small",
                 onPress: () => {
                   con.disconnect();
-                  clear(state.consoleReports);
+                  forgetConsole();
                   state.consoleKey = "";
                   changed.Fire();
                 },
@@ -1424,7 +1711,7 @@ M.new = function create(ctx, deps) {
   // The loaded report as CSV: one row per bucket with its processed tokens, value and steps.
   function buildCsv() {
     const src = source();
-    const report = currentReport();
+    const report = shownReport();
     if (!report) {
       return undefined;
     }
