@@ -1,0 +1,18 @@
+#:schema ../docs/official-plugin.schema.json
+id = "bots"
+name = "Bots"
+version = "0.0.1"
+contract = "1.22"
+entry = "init.js"
+description = "Persistent bots built on OpenCode agents: one continuous chat, avatars, routines and memory."
+authors = ["anak1n-twelf"]
+homepage = "https://github.com/anak1n-twelf/rune-bots"
+license = "MIT"
+os = ["windows", "linux"]
+capabilities = ["process", "network", "server-write", "servers", "embeds", "windows"]
+
+[[stores]]
+name = "bots"
+
+[[stores]]
+name = "prefs"

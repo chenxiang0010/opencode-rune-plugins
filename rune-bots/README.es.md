@@ -1,0 +1,192 @@
+<div align="center">
+
+# Bots para OpenCode Rune
+
+**Compañeros persistentes para OpenCode Rune: cara, un chat continuo, memoria invisible, rutinas y avatares animados.**
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.22%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
+[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux-2ea44f)](#compatibilidad)
+
+[English](README.md) · [Instalación](#instalación) · [Memoria](#cómo-funciona-la-memoria) · [Privacidad](#privacidad)
+
+</div>
+
+![Rune Bots](docs/images/hero.jpg)
+
+Bots convierte agentes de OpenCode en compañeros persistentes. Cada bot sigue siendo un agente de OpenCode, con su
+sesión, sus skills y sus permisos; el plugin le da nombre, avatar animado, un chat continuo, un sitio en el sidebar,
+memoria y rutinas programadas.
+
+## Qué incluye
+
+- **Un chat continuo por bot**, conservado mientras OpenCode mantenga la sesión, y abierto desde el sidebar.
+- **Memoria invisible:** el bot aprende de ti y escribe un comentario HTML que el chat nunca muestra.
+- **Panel nativo** de comportamiento, memoria, equipo y rutinas.
+- **Rutinas** como Automations de OpenCode, con *Run now* y una marca oculta que impide que sus turnos enseñen memoria.
+- **23 avatares animados** con seis estados y seis materiales, y la familia **Bloub** en Flat y Plush.
+- **Muchos bots, a mano:** una sola línea de altura fija, ordenada por uso, y un chip al final que abre **Todos los
+  bots**, una lista con búsqueda para llegar a cualquiera sin mover la lista de sesiones.
+- **Un bot principal** que puede leer y cambiar a los demás con las tools `bots_*`; los bots pueden hablar entre ellos
+  con `bots_ask`.
+- **En el composer:** si el chat activo es de un bot, encima del campo aparece una franja compacta con su avatar, nombre
+  y estado, botones **Panel** y **Llamar**, y su sesión lleva una insignia con el nombre corto. Desactívala en
+  **Settings › Bots › Composer** con **Mostrar la barra del bot encima del composer**. El menú **+** añade
+  **Hablar con un bot…** (el selector de flota) y **Llamar a un bot**, y `@bot:` en cualquier composer lista tus bots
+  para mencionarlos.
+
+![El sidebar](docs/images/sidebar.png)
+
+## Instalación
+
+1. Copia `bots/` a tu carpeta de plugins de Rune, **o** arranca Rune con `--plugin-dir` apuntando a la carpeta que lo
+   contiene. Nunca las dos cosas.
+2. Reinicia Rune. Requisitos: **Windows o Linux**, **OpenCode Rune 1.22+**, layout **Side tabs** y
+   `"automations": true` para las rutinas. Arch es la distribución Linux de referencia probada; no se bloquean otras
+   distribuciones.
+3. Abre **Settings › Bots**, crea un bot o adopta un agente existente, y elige un bot principal.
+
+![Panel de ajustes](docs/images/profile.png)
+
+## Instalar con un agente
+
+Copia este prompt en OpenCode (o en cualquier agente con acceso a shell) en la máquina Windows. GitHub añade un botón
+de copiar al bloque.
+
+```text
+Instala el plugin Bots para OpenCode Rune en esta máquina Windows.
+
+Origen: https://github.com/anak1n-twelf/rune-bots (última release)
+Destino: %APPDATA%\rune-opencode\plugins\bots
+
+1. Consulta la última release con la API de GitHub. Elige el asset bots-*.zip y descárgalo a una carpeta temporal.
+2. Comprueba que el zip contiene bots/plugin.toml y bots/init.js, y lee la versión de plugin.toml.
+3. Si el destino existe y es un junction o reparse point, para y avísame: es un checkout de desarrollo y debo
+   actualizarlo con git pull. No lo reemplaces.
+4. Si el destino existe como carpeta normal, cópialo antes a %APPDATA%\rune-opencode\plugin-backups\bots-<fecha>.
+5. Sustituye el destino por la carpeta bots/ del zip.
+6. No toques %USERPROFILE%\.config\opencode. Ahí viven la memoria y los agentes. No arranques, reinicies ni
+   reconfigures Rune.
+7. Dime la versión instalada y que recargue: Settings > Extensions > Plugins > Bots > Reload (o reiniciar Rune).
+
+Si algo falla, para y muéstrame el error. No borres nada fuera del destino y la carpeta de backup.
+```
+
+El agente necesita PowerShell y red; no necesita admin. No toca tus bots, chats ni memoria.
+
+## Actualización
+
+Rune actualiza **la app**, no los plugins: el host lee la carpeta al arrancar, así que una versión nueva de Bots se
+instala reemplazando esa carpeta. La memoria y los agentes viven en `%USERPROFILE%\.config\opencode` en Windows o en
+`$XDG_CONFIG_HOME/opencode` (por defecto `$HOME/.config/opencode`) en Linux, fuera del plugin, y sobreviven a la
+actualización.
+
+1. Mira la última [release](https://github.com/anak1n-twelf/rune-bots/releases).
+2. Sustituye la carpeta `bots` por la del nuevo `bots-<version>.zip`.
+3. Recarga: **Settings › Extensions › Plugins › Bots › Reload**, o reinicia Rune.
+
+O usa el actualizador desde un checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
+powershell -ExecutionPolicy Bypass -File dev/update.ps1
+```
+
+Descarga la última release, guarda una copia en `%APPDATA%\rune-opencode\plugin-backups`, reemplaza `plugins\bots` e
+indica el paso de recarga. Se niega a reemplazar un junction: ese checkout se actualiza con git. La lista de Extensions
+muestra la versión instalada.
+
+## Cómo funciona la memoria
+
+El bot escribe un comentario HTML oculto al final de su respuesta:
+
+```
+<!-- remember color: green -->
+```
+
+El renderizador de Rune no lo dibuja, así que el chat solo muestra la respuesta. Reutilizar un tema (`color`,
+`language`, `editor`) sustituye el hecho anterior y archiva la redacción vieja. La memoria vive como Markdown plano en
+la carpeta del bot (`MEMORY.md`, `topics/<tema>.md`, `archive.md`). Solo tus mensajes enseñan: las respuestas a otro bot
+(`[Message from bot …]`) y los turnos de rutina (`[Routine: …]`) se ignoran.
+
+## Rutinas
+
+![Rutinas](docs/images/routines.png)
+
+Son Automations de OpenCode creadas desde el panel: diaria, días laborables, semanal, cada N horas, una vez o cron.
+Cada una envía un prompt al chat del bot según el horario, con **Run now** para probarla. El prompt guardado lleva una
+marca `[Routine: …]` que el editor oculta y que impide que ese turno enseñe memoria.
+
+![Una rutina ejecutada en el chat](docs/images/routines-run.png)
+
+## Avatares
+
+![Avatares](docs/images/avatars.png)
+
+**Open Bot Avatar v0.5.2** (MIT) renderizado de forma nativa: gato, fantasma, libro, cerebro, cohete, estrella, nube,
+escudo, conejo, cámara, paleta, sombrero de bruja, mando, mancuerna, taza, bombilla, chat, brote, regadera, toro, huevo,
+lupa y pincel. Cada uno con idle, pensando, trabajando, esperando, bloqueado y terminado; la animación se pausa cuando la
+ventana pierde el foco.
+
+El material **Peluche** (Plush) cubre de pelo cualquiera de ellos, en el color del bot, con ojos de fieltro que parpadean
+y siguen el puntero:
+
+![Los seis estados de un gato de peluche](docs/images/plush-states.png)
+
+**Bloub** (MIT, de Jérémy Perret y MeowSora) es la segunda familia: 14 formas con selector de expresión, en **Plano** o
+**Peluche**. Peluche añade seis personajes: Nexo, Vita, Cloe, Malu, Yoshi y Fred. Cambiar de estilo conserva la forma, la
+expresión y el color; un personaje en Plano pasa a ser la forma de la que está hecho.
+
+![Avatares Bloub, planos y de peluche](docs/images/bloub.png)
+
+## Contexto que cabe
+
+- **Compact now** resume la parte antigua del chat (y el bot también compacta solo cuando la ventana llega ~65 % en reposo).
+- **Open work** (`topics/open-work.md`) y **Handoff** (`topics/handoff.md`) permiten empezar una nueva conversación sin
+  perder tareas pendientes ni contexto, manteniendo la memoria intacta.
+
+## Llamadas de voz
+
+Los bots pueden mantener llamadas de voz en tiempo real mediante **Fish Audio** (Voice Agents o Realtime), **OpenAI** (Realtime y GPT-Live),
+**ElevenLabs Agents** o **Grok / xAI**, con delegación opcional (`think_with_opencode`) a la sesión real del bot en
+OpenCode. Inicia una llamada desde el icono verde de teléfono, la paleta de comandos o pidiéndoselo al bot (`bots_call`).
+Las cuatro vías son **sin túnel**: el proveedor ejecuta `think_with_opencode` como **Client Tool** en la página, sobre
+el canal en tiempo real; la página llama al servidor local y la respuesta vuelve por el mismo canal. Así una llamada
+solo necesita la clave del proveedor: ni URL pública ni puerto expuesto.
+
+**Dónde se abren las llamadas:** Ajustes › Bots › Llamadas › **Abrir las llamadas en**: una **Ventana** del tamaño de un
+teléfono (por defecto, de tu navegador: Chrome, Edge o Brave; centrada sobre Rune; se puede arrastrar), el **Panel del bot** o el **Navegador
+del sistema**. **Marco de teléfono** dibuja un iPhone 14 Pro, Pixel 6 Pro, Galaxy S8 o iPhone 8 alrededor de la
+ventana, con [Devices.css](https://github.com/picturepan2/devices.css) (MIT).
+
+- **Guía de configuración para agentes de OpenCode y usuarios:** [`call/AGENT_SETUP_GUIDE.es.md`](call/AGENT_SETUP_GUIDE.es.md) ([English](call/AGENT_SETUP_GUIDE.md))
+- **Guía paso a paso para Fish Audio:** [`call/GUIA.md`](call/GUIA.md) ([English](call/GUIDE.md)) · **Notas standalone:** [`call/README.md`](call/README.md)
+- **Requisito para llamadas de voz:** Node.js 20+ (se recomienda 22+ para descubrimiento de bots con `node:sqlite`).
+
+## Compatibilidad
+
+- **Solo JavaScript.** Rune cambió su runtime de plugins de Luau a JavaScript (Psychoscript, CommonJS) en
+  opencode-rune #1913. La carpeta trae `init.js` y sus módulos `.js`. El árbol `.luau` se retiró el
+  2026-12-08 (decisión: solo cuentan las builds nuevas). `plugin.toml` no lleva clave `entry`; el host carga
+  `init.js`.
+- Contrato `1.22`. Las APIs nuevas siguen tras guardas `typeof`/`ctx.contract`, con los fallbacks para hosts antiguos
+  que ya existían (slot del sidebar, sesión enrutada, panel).
+- **El árbol JavaScript es el único.** Locales, iconos y stores son comunes.
+- **Windows y Linux.** El agente y la memoria se escriben como el usuario que lanzó Rune, con PowerShell en Windows y
+  `sh` POSIX en Linux. La plataforma que informa el servicio App se fija al arrancar, con una sonda de PowerShell como
+  respaldo en los hosts que no la exponen. Arch es la distribución Linux de referencia probada; no se bloquean otras
+  distribuciones. Ver [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). El manifiesto
+  declara ambas plataformas.
+- Las rutinas dependen de la API experimental de Automations.
+
+## Privacidad
+
+La memoria es Markdown plano bajo `~/.config/opencode/bots/<agente>/`. Los comentarios HTML ocultos quedan en el
+transcript de la sesión y se reenvían al proveedor del modelo en turnos posteriores, junto con la memoria incluida en el
+prompt. Las rutinas envían ese prompt según el horario. El filtro de secretos es un patrón best-effort. Detalle
+completo: [PRIVACY.md](PRIVACY.md).
+
+## Licencia
+
+MIT. Ver [`LICENSE`](LICENSE) y [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Los avatares son Open Bot Avatar
+v0.5.2 de Dominik Scholz (MIT); los prompts base vienen de OpenCode (MIT).

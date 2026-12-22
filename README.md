@@ -1,6 +1,6 @@
 # OpenCode Rune 插件
 
-给 [OpenCode Rune](https://github.com/anomalyco/opencode)（桌面版）写的六个插件。
+给 [OpenCode Rune](https://github.com/anomalyco/opencode)（桌面版）写的七个插件。
 
 | 插件 | 作用 | 来源 |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | **rune-taskgraph** | 把子 agent 层级画成树或卡片图 | [anak1n-twelf/rune-taskgraph](https://github.com/anak1n-twelf/rune-taskgraph) |
 | **rune-wallpaper** | 给窗口铺一层半透明背景图，可换图、调浓淡 | 自研 |
 | **rune-new-session** | 加一个「新建会话到…」命令和快捷键，从所有服务器（含 WSL）的项目列表选目录开新会话 | 自研 |
+| **rune-bots** | 持久化 bot：连续聊天、头像、定时任务和记忆 | [anak1n-twelf/rune-bots](https://github.com/anak1n-twelf/rune-bots) |
 
 rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
 
@@ -21,8 +22,9 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 | --- | --- | --- |
 | rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `d86b9b1`（0.7.0） |
 | rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `c2ae8ee`（0.4.2） |
+| rune-bots | https://github.com/anak1n-twelf/rune-bots | `46444d1`（0.12.0） |
 
-本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放。
+本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放；rune-bots 增加中英文提示词模板选择、隐藏 bot 会话与工作区 Agent 下拉、修复 EdgeDock 开关/启动提示，并应用 `bots-0.12.0-local-fixes` 本地补丁。
 
 ## rune-omo
 
