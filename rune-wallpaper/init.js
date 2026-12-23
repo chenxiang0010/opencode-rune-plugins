@@ -15,7 +15,8 @@ const DEFAULT_SRC = "bg.webp";
 // 默认不透明度：0.15，压得够低才不挡字
 const DEFAULT_OPACITY = 0.15;
 // Rune 空闲回收的图片预算是 16 MiB，解码权重按宽 × 高 × 16 / 3 计算。
-// 最长边 1728 可保证任意宽高比都不超过预算，避免壁纸被回收后反复解码。
+// 壁纸现在走 Images.FromEncoded 交付（不挂源文件名），不参与这套预算统计，
+// 所以这里只管解码后的显存，不承担避免被回收的责任。
 const MAX_SIZE = 1728;
 // 选图转 WebP 时的画质，82 是体积和画质的平衡点
 const WEBP_QUALITY = 82;
@@ -385,6 +386,92 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 启动时先按当前设置烘焙一张；没烘焙完之前继续显示上一张烘焙图
   ensureFaded(src.Get(), opacity.Get()).catch(function () {});
 
+  // 交给宿主解码的那张图：handedId 是句柄，handedKey 是它对应的文件名。
+  // store.Memory 在热重载后还在，渲染里读它就能在交付完成时自动重画。
+  const handedId = store.Memory("handedImageId", 0);
+  const handedKey = store.Memory("handedImageKey", "");
+  // Memory 会跨热重载存活，但重载后宿主那边的旧句柄已经失效，先清掉等重新交付
+  handedId.Set(0);
+  handedKey.Set("");
+
+  // 自增令牌：交付是异步的，换图后旧的读取结果回来要丢掉
+  let handoverToken = 0;
+  // 正在交付的文件名，避免同一个名字重复起 PowerShell
+  let handoverFor = "";
+  // 交付失败过的文件名，换来新图前不再重试，免得每帧都起一次 PowerShell
+  let handoverFailed = "";
+
+  // base64 解码成字节。窗口 VM 里没有 Buffer / atob，只能自己算
+  function b64ToBytes(text) {
+    const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const lookup = {};
+    for (let i = 0; i < table.length; i++) lookup[table.charAt(i)] = i;
+    const clean = String(text).replace(/[^A-Za-z0-9+/]/g, "");
+    const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+    let buffer = 0;
+    let bits = 0;
+    let at = 0;
+    for (let i = 0; i < clean.length; i++) {
+      buffer = (buffer << 6) | lookup[clean.charAt(i)];
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out[at] = (buffer >> bits) & 0xff;
+        at++;
+      }
+    }
+    return out.subarray(0, at);
+  }
+
+  // 把插件目录里的烘焙图整块读出来交给宿主解码。
+  // 走 Images.FromEncoded 的图不带源文件名，宿主按源 key 回收图片预算时不会把壁纸算进去，
+  // 打开侧边栏插件（会生成大尺寸 SVG）时壁纸就不会被挤掉再重新解码——那一下闪就是这么来的。
+  async function handOver(name) {
+    if (!name) return;
+    handoverFor = name;
+    handoverFailed = "";
+    const token = ++handoverToken;
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      dirExpr(),
+      "if (-not (Test-Path -LiteralPath $dir)) { throw (" + psQuote(t("err.pluginDir")) + " + $dir) }",
+      "$src = Join-Path $dir '" + psQuote(name) + "'",
+      "if (-not (Test-Path -LiteralPath $src)) { throw (" + psQuote(t("err.sourceImage")) + " + $src) }",
+      "[Convert]::ToBase64String([IO.File]::ReadAllBytes($src))",
+    ].join("\n");
+    const r = await ps(script, 60);
+    // 期间换了图就丢掉这次结果
+    if (token !== handoverToken) return;
+    if (!r.ok || !r.out) {
+      handoverFor = "";
+      handoverFailed = name;
+      return;
+    }
+    const bytes = b64ToBytes(r.out);
+    if (bytes.length === 0) {
+      handoverFor = "";
+      handoverFailed = name;
+      return;
+    }
+    const image = images.FromEncoded(bytes);
+    if (token !== handoverToken) return;
+    if (!image) {
+      handoverFor = "";
+      handoverFailed = name;
+      return;
+    }
+    console.log("[wallpaper] handed over " + name + " (" + bytes.length + " bytes, id " + image + ")");
+    const old = Number(handedId.Get()) || 0;
+    handedId.Set(image);
+    handedKey.Set(name);
+    handoverFor = "";
+    // 旧句柄不再画了，交回宿主释放
+    if (old && old !== image) {
+      try { images.Release(old); } catch (e) {}
+    }
+    // handedId 是 Store 值，render 读了它，Set 之后会自动重跑，不用额外通知
+  }
+
   // 铺满整窗的背景图层
   ctx.AddSlot({
     id: "wallpaper",
@@ -394,13 +481,33 @@ module.exports = plugin.defineWindow(function (ctx) {
       const bakedName = String(fadedSrc.Get() || "");
       if (!bakedName) return null;
 
-      // 相同文件名会命中宿主缓存；若缓存被回收，Load 会重新创建并解码图片。
-      const bakedImage = images.Load(bakedName, { maxSize: MAX_SIZE });
+      // 交付句柄对得上当前文件名就用它：这图是 Images.FromEncoded 交进来的，
+      // 不挂源文件名，宿主的图片预算回收不会把它算进去，侧边栏一开也不会被挤掉重解码。
+      const delivered = String(handedKey.Get() || "") === bakedName ? Number(handedId.Get()) || 0 : 0;
+      if (!delivered) {
+        // 交付还没完成（或者失败）：先按文件名加载兜底，同时补一次交付
+        if (handoverFor !== bakedName && handoverFailed !== bakedName) {
+          handOver(bakedName).catch(function () { handoverFor = ""; });
+        }
+        const fallback = images.Load(bakedName, { maxSize: MAX_SIZE });
+        const fallbackState = images.State(fallback);
+        const fallbackVersion = "fallback|" + bakedName + "|" + fallbackState.status;
+        return view.Memo("wallpaper", fallbackVersion, function () {
+          return ui.image({
+            key: "wallpaper-bg",
+            image: fallback,
+            w: "full",
+            h: "full",
+            fit: "cover",
+          });
+        });
+      }
+      const bakedImage = delivered;
       const bakedState = images.State(bakedImage);
 
       // loading/failed 时也必须保留 slot，返回 null 会把整个壁纸层从 overlay 中卸载。
       // status 加入 version，解码完成后要重建图片节点，不能复用加载中的空节点。
-      const version = bakedName + "|" + bakedState.status;
+      const version = "handed|" + bakedImage + "|" + bakedState.status;
       return view.Memo("wallpaper", version, function () {
         return ui.image({
           key: "wallpaper-bg",
