@@ -306,9 +306,25 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 	}
 
+	// 找出 bot 聊天所在的服务器 key：远程 bot 用它记录的 serverKey，本机 bot 明确传 "local"，
+	// 否则 Tabs.Open 默认用当前窗口所在服务器；当前查看远程会话时会拿本地 sessionId 去远程服务器开，落到那条服务器上正在运行的会话。
+	function botServerKey(bot) {
+		const saved = bot != null ? getBots()[bot.id] : null;
+		const own = bot != null && typeof bot.serverKey === "string" && bot.serverKey !== "" ? bot.serverKey : "";
+		const stored = saved != null && typeof saved.serverKey === "string" ? saved.serverKey : "";
+		if (own !== "") {
+			return own;
+		}
+		if (stored !== "") {
+			return stored;
+		}
+		// 远程插件只能操作自己所在的服务器，拿不到 key 时交给宿主按默认服务器处理。
+		return typeof AgentFile.isRemote === "function" && AgentFile.isRemote() ? null : "local";
+	}
+
 	// The official host exposes Tabs.Open, which opens/focuses a session tab and closes Settings; Layout.OpenSession is
 	// fork-only. Prefer Tabs so clicking a bot always lands in its chat.
-	function openTab(id) {
+	function openTab(id, server) {
 		let tabs;
 		try {
 			tabs = ctx.GetService("Tabs");
@@ -321,7 +337,12 @@ module.exports = plugin.defineWindow((ctx) => {
 		let opened = true;
 		let tabId;
 		try {
-			tabId = tabs.Open({ sessionId: id, focus: true });
+			// 指定 bot 所在服务器，避免沿用当前会话所在服务器。
+			const spec = { sessionId: id, focus: true };
+			if (typeof server === "string" && server !== "") {
+				spec.server = server;
+			}
+			tabId = tabs.Open(spec);
 		} catch (e) {
 			opened = false;
 		}
@@ -422,6 +443,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
 	async function openChat(bot) {
 		await connectBotServer(bot);
+		const server = botServerKey(bot);
 		rememberBot(bot.id);
 		if (bot.sessionId != null) {
 			markBotOwner(bot, bot.sessionId);
@@ -440,7 +462,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			}
 			return;
 		}
-		if (openTab(bot.sessionId)) {
+		if (openTab(bot.sessionId, server)) {
 			// The bot's settings tab is listed beside its chat without taking the view (Rakazo's right-hand panel).
 			try {
 				layout.OpenPanel(PANEL, { sessionId: bot.sessionId, background: true });
