@@ -1,22 +1,22 @@
 // OpenCode Console usage export (https://opencode.ai/docs/console/api/usage-export/).
 // Ported from opencode-go-usage/src/console.ts and main.ts.
 //
-// In OpenCode Desktop the key lived in Electron's main process, encrypted with safeStorage (DPAPI on Windows). Rune
-// has no keychain service, so this does what safeStorage did on Windows: the key is encrypted with DPAPI for the
-// current Windows user by a PowerShell child (the key travels over stdin, never in arguments), and only that
-// ciphertext is saved in the plugin's store. It is decrypted the same way at the first export call and held in memory while the plugin runs. On other
-// platforms nothing is stored, as Desktop refused to keep a key without a real keychain. The key is never logged.
+// The key lives in the system's own credential store (the host's Secrets service: Windows Credential Manager, macOS
+// Keychain, Linux Secret Service), is read at the first export call and is held in memory while the plugin runs. The
+// plugin's stores only say that there is one. The key is never logged.
+//
+// Versions before 0.8.0 kept it in the `console-key` store, encrypted with DPAPI by a PowerShell child. Such a key is
+// moved the first time it is needed; the old copy goes only once the new one has been read back.
 
 const EXPORT_URL = "https://opencode.ai/console/api/v2/usage/export";
 const CACHE_MS = 60_000;
+const SECRET = "console-key";
+// `console-link` while a removed key is still to be confirmed gone from the credential store.
+const REMOVING = "removing";
 
 const M = {};
 M.KEYS_DOCS = "https://opencode.ai/docs/console/api/usage-export/";
 
-const PROTECT =
-  "Add-Type -AssemblyName System.Security; $t=[Console]::In.ReadToEnd().Trim(); " +
-  "$b=[Text.Encoding]::UTF8.GetBytes($t); " +
-  "[Console]::Out.Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($b,$null,'CurrentUser')))";
 const UNPROTECT =
   "Add-Type -AssemblyName System.Security; $t=[Console]::In.ReadToEnd().Trim(); " +
   "$b=[Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t),$null,'CurrentUser'); " +
@@ -202,6 +202,11 @@ M.utcDays = function utcDays(count, now) {
   return out;
 };
 
+// The first of those days, without listing them.
+M.firstDay = function firstDay(count, now) {
+  return (Math.floor(now / DAY) - (count - 1)) * DAY;
+};
+
 // The export in the report's own shape: one stats object per UTC day and one for the whole range.
 // `perDay` and `starts` are 0-based arrays (bucket `index` 1..count lives at `index - 1`).
 M.toStats = function toStats(rows, count, now) {
@@ -286,45 +291,163 @@ function hash(text) {
   return h.toString(36);
 }
 
-// The connection: DPAPI-encrypted key in the store, export calls with a one-minute cache.
+// The connection: the key in the credential store, export calls with a one-minute cache.
 M.new = function create(ctx) {
   const store = ctx.GetService("Store");
   const process = ctx.GetService("Process");
   const http = ctx.GetService("Http");
   const system = ctx.GetService("System");
   const app = ctx.GetService("App");
-  const saved = store.Value("console-key", "");
+  let secrets = undefined;
+  try {
+    secrets = ctx.GetService("Secrets");
+  } catch (err) {
+    secrets = undefined;
+  }
+  // Which key is saved: an id of its own per connection, so every window notices another key. "" is none.
+  const link = store.Value("console-link", "");
+  const legacy = store.Value("console-key", "");
   const cache = {};
-  let cacheVersion = saved.Version();
   let attempt = 0;
   const self = {};
 
   self.secure = function secure() {
-    return app.Platform === "windows";
+    try {
+      return secrets !== undefined && secrets.Available() === true;
+    } catch (err) {
+      return false;
+    }
   };
+
+  function linked() {
+    const id = link.Get();
+    return id !== "" && id !== REMOVING;
+  }
 
   self.connected = function connected() {
-    return saved.Get() !== "";
+    return linked() || legacy.Get() !== "";
   };
 
+  // Which connection it is: the saved key's own id, or a tag of an older version's copy. Moving that copy to the
+  // credential store keeps the token, so it is not taken for another key.
+  function rawToken() {
+    if (linked()) {
+      return "L:" + link.Get();
+    }
+    const cipher = legacy.Get();
+    return cipher === "" ? "" : "O:" + cipher.length + ":" + hash(cipher);
+  }
+  let lastRaw = rawToken();
+  let token = lastRaw;
+  let cacheVersion = token;
   self.version = function version() {
-    return saved.Version();
+    const raw = rawToken();
+    if (raw !== lastRaw) {
+      lastRaw = raw;
+      token = raw;
+    }
+    return token;
   };
 
-  // The key, once unlocked, for as long as the plugin runs: starting PowerShell takes seconds.
+  // The connection itself: clearing the mark of a removed key does not change it.
+  function identity() {
+    return (linked() ? link.Get() : "") + "\n" + legacy.Get();
+  }
+
+  // One change of the credential store at a time, in the order they were asked for.
+  let last = Promise.resolve();
+  function inTurn(work) {
+    const mine = last.then(work, work);
+    last = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    return mine;
+  }
+
+  // Saves the key and reads it back. Async.
+  async function keep(key) {
+    return self.secure() && (await secrets.SetAsync(SECRET, key)) === true && (await secrets.GetAsync(SECRET)) === key;
+  }
+
+  // Deletes the key, and keeps the mark until it is gone, so a deletion that fails is tried again at the next start.
+  function remove() {
+    return inTurn(async () => {
+      if (link.Get() !== REMOVING || !self.secure()) {
+        return;
+      }
+      await secrets.DeleteAsync(SECRET);
+      const left = await secrets.GetAsync(SECRET);
+      if ((left === null || left === undefined) && link.Get() === REMOVING) {
+        link.Set("");
+      }
+    }).catch(() => undefined);
+  }
+
+  // The key, once read, for as long as the plugin runs: `from` says which saved one it is.
   let unlocked = undefined;
 
-  async function powershell(script, input) {
-    const out = await process.RunAsync({
-      program: "powershell.exe",
-      args: ["-NoProfile", "-NonInteractive", "-Command", script],
-      stdin: input,
-      timeout: 60,
-    });
-    if (!out.ok || out.stdout === "") {
+  async function decrypt(cipher) {
+    if (app.Platform !== "windows") {
       return undefined;
     }
-    return out.stdout;
+    const out = await process.RunAsync({
+      program: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-Command", UNPROTECT],
+      stdin: cipher,
+      timeout: 60,
+    });
+    return out.ok && out.stdout !== "" ? out.stdout : undefined;
+  }
+
+  // The saved key, or undefined when it cannot be read now. Moves one an older version saved. Async.
+  function unlock() {
+    return inTurn(async () => {
+      const id = link.Get();
+      if (linked()) {
+        if (!unlocked || unlocked.from !== id) {
+          const key = await secrets.GetAsync(SECRET);
+          unlocked = key ? { from: id, key: key } : undefined;
+        }
+        // A key already in the credential store makes an old encrypted copy useless.
+        if (unlocked && legacy.Get() !== "") {
+          legacy.Set("");
+        }
+        return unlocked ? unlocked.key : undefined;
+      }
+      const cipher = legacy.Get();
+      if (cipher === "") {
+        return undefined;
+      }
+      if (!unlocked || unlocked.from !== cipher) {
+        const key = await decrypt(cipher);
+        unlocked = key ? { from: cipher, key: key } : undefined;
+      }
+      if (!unlocked) {
+        return undefined;
+      }
+      const key = unlocked.key;
+      let kept = false;
+      try {
+        kept = await keep(key);
+      } catch (err) {
+        kept = false;
+      }
+      // Disconnected, or moved by another window, meanwhile: leave what that decided.
+      if (kept && legacy.Get() === cipher) {
+        const moved = self.version();
+        const next = system.RandomId();
+        link.Set(next);
+        legacy.Set("");
+        unlocked = { from: next, key: key };
+        lastRaw = rawToken();
+        token = moved;
+      } else if (kept && !linked()) {
+        link.Set(REMOVING);
+        remove();
+      }
+      return key;
+    });
   }
 
   async function request(key, range) {
@@ -339,7 +462,7 @@ M.new = function create(ctx) {
     return { ok: true, csv: res.text, updatedAt: system.Now() };
   }
 
-  // Checks the key against the Console once, then keeps only its DPAPI ciphertext. Async.
+  // Checks the key against the Console once, then saves it. Async.
   self.connect = async function connect(input) {
     const key = trimAscii(input);
     if (key === "") {
@@ -350,59 +473,78 @@ M.new = function create(ctx) {
     }
     attempt += 1;
     const mine = attempt;
-    const savedVersion = saved.Version();
+    const saved = identity();
     const result = await request(key, "7d");
     if (!result.ok) {
       return result;
     }
-    const encrypted = await powershell(PROTECT, key);
-    if (!encrypted) {
-      return { ok: false, error: "insecure" };
-    }
-    if (mine !== attempt || saved.Version() !== savedVersion) {
-      return { ok: false, error: "disconnected" };
-    }
-    clear(cache);
-    saved.Set(encrypted);
-    cacheVersion = saved.Version();
-    cache["7d"] = { at: system.Now(), result: result };
-    return { ok: true };
+    return inTurn(async () => {
+      const stale = () => mine !== attempt || identity() !== saved;
+      if (stale()) {
+        return { ok: false, error: "disconnected" };
+      }
+      const before = link.Get();
+      let kept = false;
+      try {
+        kept = await keep(key);
+      } catch (err) {
+        kept = false;
+      }
+      if (!kept || stale()) {
+        // The key may be in the credential store although nothing uses it.
+        if (link.Get() === before || !linked()) {
+          link.Set(REMOVING);
+          remove();
+        }
+        return { ok: false, error: kept ? "disconnected" : "insecure" };
+      }
+      clear(cache);
+      const id = system.RandomId();
+      link.Set(id);
+      legacy.Set("");
+      unlocked = { from: id, key: key };
+      cacheVersion = self.version();
+      cache["7d"] = { at: system.Now(), result: result };
+      return { ok: true };
+    });
   };
 
   self.disconnect = function disconnect() {
     attempt += 1;
     clear(cache);
     unlocked = undefined;
-    saved.Set("");
+    legacy.Set("");
+    link.Set(REMOVING);
+    remove();
   };
 
   // The export for a range ("7d" | "30d" | "90d"), cached for a minute unless `refresh`. Async.
   self.export = async function exportUsage(range, refresh) {
-    const encrypted = saved.Get();
-    const version = saved.Version();
-    if (cacheVersion !== version) {
-      clear(cache);
-      cacheVersion = version;
-    }
-    if (encrypted === "") {
+    if (!self.connected()) {
       return { ok: false, error: "disconnected" };
+    }
+    if (cacheVersion !== self.version()) {
+      clear(cache);
+      cacheVersion = self.version();
     }
     const cached = cache[range];
     if (!refresh && cached && system.Now() - cached.at < CACHE_MS) {
       return cached.result;
     }
-    if (!unlocked || unlocked.cipher !== encrypted) {
-      const key = await powershell(UNPROTECT, encrypted);
-      if (!key) {
-        return { ok: false, error: "unlock" };
-      }
-      unlocked = { cipher: encrypted, key: key };
+    const key = await unlock();
+    if (!self.connected()) {
+      return { ok: false, error: "disconnected" };
     }
-    const result = await request(unlocked.key, range);
-    if (saved.Version() !== version) {
+    if (!key) {
+      return { ok: false, error: "unlock" };
+    }
+    const saved = identity();
+    const result = await request(key, range);
+    if (identity() !== saved) {
       return { ok: false, error: "disconnected" };
     }
     if (result.ok) {
+      cacheVersion = self.version();
       cache[range] = { at: system.Now(), result: result };
     } else if (result.error === "unauthorized" || result.error === "forbidden") {
       clear(cache);
@@ -410,6 +552,10 @@ M.new = function create(ctx) {
     }
     return result;
   };
+
+  if (link.Get() === REMOVING) {
+    remove();
+  }
 
   return self;
 };

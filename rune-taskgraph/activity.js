@@ -118,8 +118,20 @@ Activity.collapse = function collapse(text, limit) {
   return Text.clip(Text.squash(s), limit ?? 400);
 };
 
-/** Messages are newest first, as `/api/session/<id>/message?type=assistant&order=desc` lists them. */
-Activity.detailFrom = function detailFrom(messages, running, words) {
+/** Session statuses that mean the session waits on the user: its detail state is "attention". */
+Activity.isAttention = function isAttention(status) {
+  return status === "waiting-permission" || status === "waiting-question";
+};
+
+/** What `read` returns for a session without assistant messages. */
+Activity.NOTHING = Object.freeze({ preview: "", work: undefined, done: Object.freeze([]) });
+
+/**
+ * What the newest assistant messages say, without a word of any language: `{ preview, work?, done }`, with `work` the
+ * step in progress (`{ category, hint }` or `{ thinking: true }`) and `done` the three kinds of work it did most.
+ * Messages are newest first, as `/api/session/<id>/message?type=assistant&order=desc` lists them.
+ */
+Activity.read = function read(messages) {
   const assistants = [];
   for (const message of listOf(messages)) {
     if (isTable(message) && message.type === "assistant" && isTable(message.content)) {
@@ -142,32 +154,23 @@ Activity.detailFrom = function detailFrom(messages, running, words) {
     }
   }
 
-  if (running) {
-    const newest = assistants[0];
-    if (newest) {
-      const content = listOf(newest.content);
-      let tool;
-      for (let i = content.length - 1; i >= 0; i--) {
-        if (content[i].type === "tool") {
-          tool = content[i];
-          break;
-        }
-      }
-      const state = tool && tool.state;
-      if (state && (state.status === "running" || state.status === "streaming")) {
-        const hint = state.status === "running" ? Activity.hintOf(state.input) : "";
-        const verb = words.active[Activity.categoryOf(String(tool.name ?? ""))];
-        return { preview: preview, activity: hint !== "" ? `${verb} · ${hint}` : verb };
-      }
-      const last = content[content.length - 1];
-      if (last && last.type === "reasoning") {
-        return { preview: preview, activity: words.thinking };
-      }
+  let work;
+  const newest = assistants.length > 0 ? listOf(assistants[0].content) : [];
+  let tool;
+  for (let i = newest.length - 1; i >= 0; i--) {
+    if (newest[i].type === "tool") {
+      tool = newest[i];
+      break;
     }
-    return { preview: preview, activity: "" };
+  }
+  const state = tool && tool.state;
+  if (state && (state.status === "running" || state.status === "streaming")) {
+    const hint = state.status === "running" ? Activity.hintOf(state.input) : "";
+    work = { category: Activity.categoryOf(String(tool.name ?? "")), hint: hint };
+  } else if (newest.length > 0 && newest[newest.length - 1].type === "reasoning") {
+    work = { thinking: true };
   }
 
-  // Settled: the three kinds of work it did most, most frequent first.
   const counts = {};
   const order = [];
   for (const message of assistants) {
@@ -192,16 +195,35 @@ Activity.detailFrom = function detailFrom(messages, running, words) {
     }
     return firstSeen[a] - firstSeen[b];
   });
-  const top = [];
-  for (let i = 0; i < Math.min(3, order.length); i++) {
-    top.push(words.done[order[i]]);
+  return { preview: preview, work: work, done: order.slice(0, 3) };
+};
+
+/** The card's lines from what `read` found: `{ preview, activity, state? }`. */
+Activity.describe = function describe(raw, running, words, attention) {
+  if (attention) {
+    return { preview: raw.preview, activity: words.attention ?? "", state: "attention" };
   }
-  let activity = top.join(", ");
+  if (running) {
+    const work = raw.work;
+    if (!work) {
+      return { preview: raw.preview, activity: "" };
+    }
+    if (work.thinking) {
+      return { preview: raw.preview, activity: words.thinking };
+    }
+    const verb = words.active[work.category];
+    return { preview: raw.preview, activity: work.hint !== "" ? `${verb} · ${work.hint}` : verb };
+  }
+  // Settled: the three kinds of work it did most, most frequent first.
+  let activity = raw.done.map((category) => words.done[category]).join(", ");
   if (activity !== "") {
     // Lua's `string.upper` of the first byte: ASCII letters only.
     activity = activity.slice(0, 1).replace(/[a-z]/, (c) => c.toUpperCase()) + activity.slice(1);
   }
-  return { preview: preview, activity: activity };
+  return { preview: raw.preview, activity: activity };
 };
 
+Activity.detailFrom = function detailFrom(messages, running, words, status) {
+  return Activity.describe(Activity.read(messages), running, words, Activity.isAttention(status));
+};
 module.exports = Activity;

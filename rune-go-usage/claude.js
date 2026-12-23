@@ -29,14 +29,20 @@ function isTable(value) {
   return typeof value === "object" && value !== null;
 }
 
-// The Claude Code folder in a `GET /api/provider` answer; "" leaves Claude Code its default.
+// A folder on this computer: under the home folder or on a drive. The setting may come from a project's own
+// `opencode.json`, and only looking at a network path (`\\server\share`) signs in to that server.
+const LOCAL_FOLDER = /^(~|~[\\/][^\r\n]*|[A-Za-z]:[\\/][^\r\n]*)$/;
+
+// The Claude Code folder in a `GET /api/provider` answer; "" leaves Claude Code its default, undefined is one that must
+// not be opened.
 M.folderOf = function folderOf(json) {
   const data = isTable(json) ? json.data : undefined;
   for (const p of isTable(data) ? Object.values(data) : []) {
     if (isTable(p) && p.id === M.PROVIDER) {
       const dir = isTable(p.settings) ? p.settings.configDir : undefined;
       const first = Array.isArray(dir) ? dir[0] : dir;
-      return typeof first === "string" ? first.trim() : "";
+      const folder = typeof first === "string" ? first.trim() : "";
+      return folder === "" || LOCAL_FOLDER.test(folder) ? folder : undefined;
     }
   }
   return "";
@@ -86,7 +92,7 @@ M.new = function create(ctx) {
       return undefined;
     }
     const folder = M.folderOf(await get("/api/provider"));
-    return { key: "claude:" + folder, folder: folder };
+    return folder === undefined ? undefined : { key: "claude:" + folder, folder: folder };
   }
 
   async function read(target) {

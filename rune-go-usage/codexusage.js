@@ -2,21 +2,21 @@
 // (`%CODEX_HOME%\sessions` and `archived_sessions`). A PowerShell child adds them up per UTC hour and model and prints
 // only those figures; no prompt, reply, path or login leaves it. The file format is Codex's own and undocumented.
 
+const Scan = require("./filescan");
+
 const M = {};
 
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-const FRESH = 300_000;
-M.DAYS = 91;
+const DAY = 86_400_000;
 M.PROVIDER = "openai";
 
 // Single quotes only (`\x22` is a double quote): the script travels as one command-line argument. Codex repeats an
-// unchanged count now and then, so a step is counted when the session's running total moves.
-M.SCRIPT = [
+// unchanged count now and then, so a step is counted when the session's running total moves. `cut` is the first hour
+// wanted, "" for all.
+M.script = (cut) => [
+  ...Scan.head(cut),
+  "if($cut){$min=$cut}",
   "$ErrorActionPreference='Stop'",
   "$d=$env:CODEX_HOME; if(-not $d){$d=Join-Path $env:USERPROFILE '.codex'}",
-  `$since=(Get-Date).AddDays(-${M.DAYS})`,
-  "$min=$since.ToUniversalTime().ToString('yyyy-MM-dd')",
   "$sum=@{}",
   "$rm=[regex]'\\x22model\\x22\\s*:\\s*\\x22([^\\x22]+)\\x22'",
   "$rt=[regex]'^\\s*\\{\\s*\\x22timestamp\\x22\\s*:\\s*\\x22(\\d{4}-\\d\\d-\\d\\dT\\d\\d)'",
@@ -24,7 +24,7 @@ M.SCRIPT = [
   "$rl=[regex]'\\x22last_token_usage\\x22\\s*:\\s*\\{([^}]*)\\}'",
   "$rn=[regex]'\\x22(\\w+)\\x22\\s*:\\s*(\\d+)'",
   "foreach($s in 'sessions','archived_sessions'){ $r=Join-Path $d $s; if(-not (Test-Path -LiteralPath $r)){continue}",
-  "foreach($f in Get-ChildItem -LiteralPath $r -Recurse -File -Filter *.jsonl){ if($f.LastWriteTime -lt $since){continue}",
+  "foreach($f in Get-ChildItem -LiteralPath $r -Recurse -File -Filter *.jsonl){ " + Scan.SKIP_OLD,
   "try{ $h=New-Object IO.FileStream($f.FullName,'Open','Read','ReadWrite, Delete') }catch{continue}",
   "$t=New-Object IO.StreamReader($h,[Text.Encoding]::UTF8); $m='unknown'; $prev=''",
   "try{ while($null -ne ($l=$t.ReadLine())){",
@@ -81,55 +81,23 @@ M.parse = function parse(text) {
   return rows;
 };
 
-// The usages of each UTC day in `starts`.
+// The usages of each day in `starts`, which are UTC midnights.
 M.perDay = function perDay(rows, starts) {
-  return starts.map((from) => rows.filter((row) => row.at >= from && row.at < from + DAY).map((row) => row.usage));
+  const days = new Map(starts.map((from) => [from, []]));
+  for (const row of rows) {
+    const day = days.get(Math.floor(row.at / DAY) * DAY);
+    if (day) {
+      day.push(row.usage);
+    }
+  }
+  return starts.map((from) => days.get(from));
 };
 
 M.new = function create(ctx, onChange) {
-  const process = ctx.GetService("Process");
-  const system = ctx.GetService("System");
-  const app = ctx.GetService("App");
-  const self = { rows: undefined, loading: false, failed: false };
-  let readAt = undefined;
-  let disposed = false;
-  ctx.Disposing.Connect(() => {
-    disposed = true;
-  });
-
-  async function read() {
-    let rows = undefined;
-    try {
-      const out = await process.RunAsync({
-        program: "powershell.exe",
-        args: ["-NoProfile", "-NonInteractive", "-Command", M.SCRIPT],
-        timeout: 60,
-      });
-      rows = out.ok ? M.parse(out.stdout) : undefined;
-    } catch (e) {
-      rows = undefined;
-    }
-    if (disposed) {
-      return;
-    }
-    self.loading = false;
-    self.failed = rows === undefined;
-    self.rows = rows ?? self.rows;
-    onChange();
-  }
-
-  // Called from a render: starts a read when there is none or it is old, never awaits.
-  self.want = function want(force) {
-    const now = system.Now();
-    if (app.Platform !== "windows" || self.loading || (!force && readAt !== undefined && now - readAt < FRESH)) {
-      return;
-    }
-    readAt = now;
-    self.loading = true;
-    task.defer(read);
-  };
-
-  return self;
+  const scan = Scan.new(ctx, onChange, M.script, M.parse, 60);
+  const want = scan.want;
+  scan.want = (force) => want("", force);
+  return scan;
 };
 
 module.exports = M;

@@ -9,7 +9,7 @@ authors = ["anak1n-twelf"]
 homepage = "https://github.com/anak1n-twelf/rune-bots"
 license = "MIT"
 os = ["windows", "linux"]
-capabilities = ["process", "network", "server-write", "servers", "embeds", "windows"]
+capabilities = ["process", "network", "server-write", "servers", "embeds", "windows", "secrets"]
 
 [[stores]]
 name = "bots"

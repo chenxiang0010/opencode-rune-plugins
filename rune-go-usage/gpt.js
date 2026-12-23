@@ -35,7 +35,10 @@ M.SCRIPT = [
   "$c=Get-Command codex.exe,codex.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
   "if(-not $c){'none'; exit 0}",
   "$i=New-Object Diagnostics.ProcessStartInfo",
-  "if($c.Source -like '*.cmd'){$i.FileName=$env:ComSpec; $i.Arguments='/d /c codex.cmd app-server'}else{$i.FileName=$c.Source; $i.Arguments='app-server'}",
+  // `cmd` and the script itself look in the current folder first, which is the app's: the resolved path and a folder of
+  // the user's own leave nothing to find there.
+  "$q=[string][char]34; if($c.Source -like '*.cmd'){$i.FileName=Join-Path $env:SystemRoot 'System32\\cmd.exe'; $i.Arguments='/d /s /c '+$q+$q+$c.Source+$q+' app-server'+$q}else{$i.FileName=$c.Source; $i.Arguments='app-server'}",
+  "$i.WorkingDirectory=$env:USERPROFILE",
   "$i.UseShellExecute=$false; $i.CreateNoWindow=$true; $i.RedirectStandardInput=$true; $i.RedirectStandardOutput=$true",
   "$i.StandardOutputEncoding=[Text.Encoding]::UTF8",
   String.raw`$ask=[Console]::In.ReadToEnd().Trim() -split '\r?\n'`,

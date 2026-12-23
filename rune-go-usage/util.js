@@ -8,14 +8,17 @@ function create(ctx) {
     return i18n.T(key, args);
   };
 
-  // The language's decimal separator ("," in es/de/fr), read once from a value that needs one
+  // The language's decimal separator ("," in es/de/fr), read once per language from a value that needs one
   // decimal either way, so it does not depend on fraction rounding.
   let separator = undefined;
+  let separatorOf = undefined;
   function decimalSeparator() {
-    if (separator === undefined) {
+    const locale = i18n.Locale().id;
+    if (separator === undefined || separatorOf !== locale) {
       const sample = i18n.Number(1.5, { maxFraction: 1 });
       const m = /1(\D)5/.exec(String(sample));
       separator = m ? m[1] : ".";
+      separatorOf = locale;
     }
     return separator;
   }

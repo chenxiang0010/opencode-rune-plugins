@@ -16,11 +16,14 @@ const Claude = require("./claude");
 const GPT = require("./gpt");
 const SS = require("./sessionstats");
 const util = require("./util");
+	const Pace = require("./pace");
+	const Heat = require("./heatmap");
 const Report = require("./report");
 const CompactLatch = require("./compactlatch");
 const PopoverLayout = require("./popoverlayout");
 
 const CHIP_TEXT = Object.freeze({ size: 12, color: "text-muted", tabular: true, noWrap: true });
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const ROW_LABEL = Object.freeze({ size: 12, color: "text-weak" });
 const ROW_VALUE = Object.freeze({ size: 12, color: "text-strong", tabular: true, textAlign: "end" });
 
@@ -33,11 +36,6 @@ function vals(t) {
     return t;
   }
   return isTable(t) ? Object.values(t) : [];
-}
-
-// "YYYY-MM-DD" of a UTC day (os.date("!%Y-%m-%d") in the Luau).
-function utcDate(ms) {
-  return new Date(Math.floor(ms / 1000) * 1000).toISOString().slice(0, 10);
 }
 
 
@@ -70,22 +68,9 @@ module.exports = plugin.defineWindow((ctx) => {
   const claude = Claude.new(ctx);
   const gpt = GPT.new(ctx);
   const statsStore = SS.newStore(ctx);
-  // Contract numbers are not capabilities: the fork keeps `Layout.OpenSession` as its signal for
-  // fork-only fields (`PopoverSpec.surface` and `TitlebarItemView.variant`).
-  let forkHost = false;
-  try {
-    forkHost = typeof layout.OpenSession === "function";
-  } catch (err) {
-    forkHost = false;
-  }
-  // A plugin popover is bare unless `PopoverSpec.surface` asks for the host's card, and official Rune
-  // has no such field: its popovers draw no frame at all. There the plugin draws the app's card
-  // itself; the fork asks the host, so the glass and the elevation stay the app's.
+  // Rune's plugin popovers draw no frame: the plugin draws the app's card itself.
   // `width` fixes the card's width and lets it shrink to the room the host leaves, so a scroll inside can take over.
   function popoverCard(content, width) {
-    if (forkHost) {
-      return content;
-    }
     const card = { radius: 12, border: "border-weak", fill: "surface-1", shadow: "floating" };
     if (width !== undefined) {
       return ui.col({ ...card, w: width, shrink: true, minH: 0 }, [content]);
@@ -108,6 +93,10 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.Disposing.Connect(() => {
     disposed = true;
     compactLatch.dispose();
+    // The host keeps a plugin's images across a reload.
+    for (const id of Object.values(ringCache)) {
+      images.Release(id);
+    }
   });
   task.spawn(async () => {
     while (!disposed) {
@@ -179,11 +168,11 @@ module.exports = plugin.defineWindow((ctx) => {
   // -------------------------------------------------------------------------------------------------------------
   // Session statistics chip
 
-  // Returns [stats, turn] where turn is the newest settled assistant turn summary.
+  // Returns [stats, turn, rev] where turn is the newest settled assistant turn summary; `rev` changes with the figures.
   function statsFor(sessionId) {
     const s = sessions.Get(sessionId);
     if (!s) {
-      return [undefined, undefined];
+      return [undefined, undefined, 0];
     }
     return statsStore.get(s.serverId, sessionId, s.messagesVersion);
   }
@@ -201,11 +190,18 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!sessionId) {
       return undefined;
     }
-    const [stats, turn] = statsFor(sessionId);
+    const [stats, turn, rev] = statsFor(sessionId);
     if (!stats || stats.steps === 0) {
       return undefined;
     }
     const compact = compactLatch.resolve("stats:" + sessionId, props.compact === true);
+    // The slot's root element takes the slot's own id, so the anchor (keyed) element sits inside a wrapper.
+    return ui.row({ align: "center" }, [
+      view.Memo("gu-stats-chip:" + sessionId, [rev, compact, report.look()].join(":"), () => statsChip(sessionId, stats, turn, compact)),
+    ]);
+  }
+
+  function statsChip(sessionId, stats, turn, compact) {
     const recent = turn ? turn.recentTps ?? turn.turnTps : undefined;
     const shown = recent !== undefined ? recent : SS.sessionTps(stats);
     const counts = countsText(stats);
@@ -232,29 +228,26 @@ module.exports = plugin.defineWindow((ctx) => {
           : ui.text(counts, CHIP_TEXT, { color: "text-muted" }),
       );
     }
-    // The slot's root element takes the slot's own id, so the anchor (keyed) element sits inside a wrapper.
-    return ui.row({ align: "center" }, [
-      ui.row(
-        {
-          key: key,
-          gap: 6,
-          px: 8,
-          h: 28,
-          radius: 6,
-          align: "center",
-          hover: "surface-hover",
-          press: "surface-press",
-          role: "button",
-          focusable: true,
-          label: label,
-          help: helpLines.join("\n"),
-          onPress: () => {
-            popover.Toggle({ id: "stats", anchorKey: key, triggerKey: key, side: "bottom", align: "end", data: { sessionId: sessionId } });
-          },
+    return ui.row(
+      {
+        key: key,
+        gap: 6,
+        px: 8,
+        h: 28,
+        radius: 6,
+        align: "center",
+        hover: "surface-hover",
+        press: "surface-press",
+        role: "button",
+        focusable: true,
+        label: label,
+        help: helpLines.join("\n"),
+        onPress: () => {
+          popover.Toggle({ id: "stats", anchorKey: key, triggerKey: key, side: "bottom", align: "end", data: { sessionId: sessionId } });
         },
-        children,
-      ),
-    ]);
+      },
+      children,
+    );
   }
 
   function metricCell(key, label, value) {
@@ -342,17 +335,17 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col({ gap: 12 }, children);
   }
 
-  function renderStatsPopover(_view, props) {
+  function renderStatsPopover(view, props) {
     const sessionId = isTable(props.data) ? props.data.sessionId : undefined;
     if (typeof sessionId !== "string") {
       return undefined;
     }
-    const [stats, turn] = statsFor(sessionId);
+    const [stats, turn, rev] = statsFor(sessionId);
     const _ = statsStore.changed.Version();
     if (!stats) {
       return popoverCard(ui.col({ pad: 12 }, [ui.shimmer(f.t("stats.title"), ROW_LABEL)]));
     }
-    return popoverCard(ui.col({ pad: 14 }, [statsContent(stats, turn, true)]));
+    return popoverCard(ui.col({ pad: 14 }, [view.Memo("gu-stats:" + sessionId, rev + ":" + report.look(), () => statsContent(stats, turn, true))]));
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -990,16 +983,8 @@ module.exports = plugin.defineWindow((ctx) => {
   } catch (err) {
     // Host without titlebar items: the pill still shows after the titlebar's next rebuild.
   }
-  const statsSpec = { id: "stats", title: f.t("stats.title"), width: 320, render: renderStatsPopover };
-  const quotaSpec = { id: "quota", title: f.t("section.limits"), width: PopoverLayout.WIDTH, render: renderQuotaPopover };
-  if (forkHost) {
-    // The app's popover card and material, as Desktop's Popover draws them. Fork-only: official
-    // Rune has no `surface` field, so there `popoverCard` draws the card instead (above).
-    statsSpec.surface = true;
-    quotaSpec.surface = true;
-  }
-  ctx.AddPopover(statsSpec);
-  ctx.AddPopover(quotaSpec);
+  ctx.AddPopover({ id: "stats", title: f.t("stats.title"), width: 320, render: renderStatsPopover });
+  ctx.AddPopover({ id: "quota", title: f.t("section.limits"), width: PopoverLayout.WIDTH, render: renderQuotaPopover });
 
   const reportEntries = [
     { id: "display", title: f.t("display.title"), keywords: "chip header used remaining monthly weekly bottom usado restante mensual semanal barra" },
@@ -1030,19 +1015,6 @@ module.exports = plugin.defineWindow((ctx) => {
     keywords: "opencode go usage limits quota refresh uso limites cuota actualizar",
     run: refreshQuota,
   });
-  if (forkHost) {
-    // Fork only: Rune draws this as a round icon at the foot of the left sidebar. The
-    // official app keeps the report in Settings and the command palette instead.
-    ctx.AddTitlebarItem({
-      id: "usage",
-      show: () => {
-        const item = { label: f.t("report.nav"), title: f.t("command.report"), icon: "usage" };
-        item.variant = "icon";
-        return item;
-      },
-      run: openReport,
-    });
-  }
   // Session row menu: open the usage panel for that session.
   try {
     ctx.AddMenuItem({
@@ -1109,6 +1081,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, kids);
   }
 
+
   function usageTokens(data) {
     const t = data.tokens ?? {};
     const cache = t.cache ?? {};
@@ -1168,7 +1141,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function usageModels(data) {
+  function usageModels(data, cat) {
     if (!isTable(data.models) || vals(data.models).length === 0) {
       return undefined;
     }
@@ -1339,13 +1312,16 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (props.sessionId) {
       // 本会话统计：放在限额下面，不再重复设置页里已有的全局用量
-      const [sessionStats, turn] = statsFor(props.sessionId);
+      const sessionId = props.sessionId;
+      const [sessionStats, turn, rev] = statsFor(sessionId);
       const _ = statsStore.changed.Version();
       children.push(ui.divider());
       children.push(
         panelSection(
           f.t("section.session"),
-          sessionStats ? sessionUsageContent(sessionStats, turn) : ui.shimmer(f.t("stats.title"), ROW_LABEL),
+          sessionStats
+            ? view.Memo("gu-session:" + sessionId, rev + ":" + report.look(), () => sessionUsageContent(sessionStats, turn))
+            : ui.shimmer(f.t("stats.title"), ROW_LABEL),
         ),
       );
     }

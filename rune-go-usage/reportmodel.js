@@ -68,6 +68,15 @@ M.buckets = function buckets(range, now) {
   return list;
 };
 
+// Where the first of `buckets(range, now)` starts, without working out the others.
+M.firstBucket = function firstBucket(range, now) {
+  if (range === "day") {
+    return Math.floor(now / HOUR) * HOUR - 23 * HOUR;
+  }
+  const days = range === "week" ? 7 : range === "month" ? 30 : 90;
+  return localMidnight(localMidnight(now) - (days - 1) * DAY + 12 * HOUR);
+};
+
 // Every token the provider processed: fresh input, output, reasoning and cache traffic.
 M.processed = function processed(tokens) {
   if (!isTable(tokens)) {
@@ -77,25 +86,9 @@ M.processed = function processed(tokens) {
   return (tokens.input ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0) + (cache.read ?? 0) + (cache.write ?? 0);
 };
 
-// The model's list price per million tokens (its base tier), or undefined.
-M.priceOf = function priceOf(models, providerID, id) {
-  let found = undefined;
-  for (const m of vals(models)) {
-    if (m.providerID === providerID && m.id === id) {
-      found = m;
-      break;
-    }
-  }
-  if (!found) {
-    // A Console export names Go models under its own provider id; fall back to the model id alone.
-    for (const m of vals(models)) {
-      if (m.id === id) {
-        found = m;
-        break;
-      }
-    }
-  }
-  if (!found || !isTable(found.cost)) {
+// A model's list price per million tokens (its base tier), or undefined.
+function listPrice(found) {
+  if (!isTable(found.cost)) {
     return undefined;
   }
   let cost = undefined;
@@ -111,6 +104,38 @@ M.priceOf = function priceOf(models, providerID, id) {
   }
   const cache = isTable(cost.cache) ? cost.cache : {};
   return { input: cost.input ?? 0, output: cost.output ?? 0, cacheRead: cache.read ?? 0, cacheWrite: cache.write ?? 0 };
+}
+
+// The model list indexed: `price(providerID, id)` and `name(providerID, id)`, each undefined for a model it does not
+// have. The first of two entries with the same id counts, as in the list.
+M.catalog = function catalog(models) {
+  const own = new Map();
+  const byId = new Map();
+  for (const m of vals(models)) {
+    const key = m.providerID + "\0" + m.id;
+    if (!own.has(key)) {
+      own.set(key, m);
+    }
+    if (!byId.has(m.id)) {
+      byId.set(m.id, m);
+    }
+  }
+  const prices = new Map();
+  return {
+    price: (providerID, id) => {
+      const key = providerID + "\0" + id;
+      if (!prices.has(key)) {
+        // A Console export names Go models under its own provider id; fall back to the model id alone.
+        const found = own.get(key) ?? byId.get(id);
+        prices.set(key, found ? listPrice(found) : undefined);
+      }
+      return prices.get(key);
+    },
+    name: (providerID, id) => {
+      const found = providerID === "" ? byId.get(id) : own.get(providerID + "\0" + id);
+      return found ? found.name ?? undefined : undefined;
+    },
+  };
 };
 
 function listValue(tokens, price) {
@@ -184,9 +209,18 @@ const FAMILIES = {
 M.LOCAL = "local";
 let localIds = new Set();
 const PRIVATE_HOST = /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local([:/]|$))/i;
-// `providers` is a `GET /api/provider` list; report.js passes it on each render.
+// Which providers read as "Local"; a report grouped by family is out of date once this changes.
+let families = 0;
+M.families = function familiesVersion() {
+  return families;
+};
+// `providers` is a `GET /api/provider` list; report.js passes each new one.
 M.setProviders = function setProviders(providers) {
-  localIds = new Set(vals(providers).filter((p) => isTable(p) && isTable(p.settings) && PRIVATE_HOST.test(String(p.settings.baseURL ?? ""))).map((p) => p.id));
+  const next = new Set(vals(providers).filter((p) => isTable(p) && isTable(p.settings) && PRIVATE_HOST.test(String(p.settings.baseURL ?? ""))).map((p) => p.id));
+  if (next.size !== localIds.size || [...next].some((id) => !localIds.has(id))) {
+    families += 1;
+  }
+  localIds = next;
 };
 M.providerKey = function providerKey(providerID) {
   return FAMILIES[providerID] ?? (localIds.has(providerID) ? M.LOCAL : providerID);

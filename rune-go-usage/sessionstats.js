@@ -9,10 +9,13 @@
 // - TPS: OpenCode's measure, sum of (output + reasoning) / sum of (streamed - firstToken), except for steps that
 //   arrived in one burst (see decodeWindow), which count from the request's start instead.
 
+const Pace = require("./pace");
+
 const PAGE = 200;
 const MAX_PAGES = 200;
 const TAIL = 30;
 const MAX_SESSIONS = 50;
+const PAUSE = 1500; // milliseconds between two reads of a session that is still moving
 // Some providers (local servers, proxies) hold a short answer back and send it in one chunk, so its tokens land a
 // few milliseconds apart and (streamed - firstToken) says nothing about how fast it was generated: hundreds of
 // tokens over 15 ms read as 20000 tok/s. A step faster than BURST_TPS is a burst, whatever its window.
@@ -298,10 +301,43 @@ M.formatDuration = function formatDuration(ms) {
   return `${Math.floor(whole / 60)}m${whole % 60}s`;
 };
 
-// A per-session cache of compact messages: history read once in pages, then the newest tail re-read as the
-// session's messagesVersion moves.
+// The order messages are kept in: oldest first.
+function byTime(a, b) {
+  if (a.created !== b.created) {
+    return a.created < b.created ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+const FIELDS = ["id", "type", "created", "firstToken", "streamed", "completed", "tokens", "toolMs"];
+function same(a, b) {
+  return FIELDS.every((name) => a[name] === b[name]);
+}
+
+// Lays a read over the messages known (oldest first): the stretch it covers becomes exactly what it holds, so a message
+// undone in between goes, and a `complete` read replaces everything. Returns `list` itself when nothing changed.
+M.reconcile = function reconcile(list, read, complete) {
+  const fresh = [...new Map(read.map((m) => [m.id, m])).values()].sort(byTime);
+  // A message without a time sorts first and says nothing about where the read begins.
+  const first = fresh.find((m) => m.created > 0);
+  let at = complete ? 0 : list.length;
+  while (!complete && first && at > 0 && byTime(list[at - 1], first) >= 0) {
+    at -= 1;
+  }
+  const kept = list.slice(0, at);
+  if (first !== fresh[0]) {
+    const ids = new Set(fresh.map((m) => m.id));
+    const next = kept.filter((m) => !ids.has(m.id)).concat(fresh).sort(byTime);
+    return next.length === list.length && next.every((m, i) => same(m, list[i])) ? list : next;
+  }
+  return list.length - at === fresh.length && fresh.every((m, i) => same(m, list[at + i])) ? list : kept.concat(fresh);
+};
+
+// A per-session cache of compact messages: the history is read once in pages, then the newest ones again as the
+// session's messagesVersion moves, back to a message already known.
 M.newStore = function newStore(ctx) {
   const server = ctx.GetService("Server");
+  const system = ctx.GetService("System");
   const changed = ctx.CreateSignal();
   let disposed = false;
   ctx.Disposing.Connect(() => {
@@ -309,11 +345,14 @@ M.newStore = function newStore(ctx) {
   });
 
   /**
-   * @typedef {{ byId: Record<string, Msg>, sorted?: Msg[], loaded: boolean, busy: boolean, seenVersion: number,
-   *   wantVersion: number, usedAt: number, stats?: Stats, turn?: ReturnType<typeof M.turnSummary> }} Entry
+   * @typedef {{ sessionId: string, list: Msg[], ids: Set<string>, loaded: boolean, busy: boolean, queued: boolean,
+   *   seenVersion: number, wantVersion: number, usedAt: number, rev: number, pace: any, stats?: Stats,
+   *   turn?: ReturnType<typeof M.turnSummary> }} Entry
+   * `rev` changes with the figures: put it in a memo's version.
    */
   const entries = {};
   let clock = 0;
+  let revs = 0;
 
   function evict() {
     let count = 0;
@@ -331,78 +370,110 @@ M.newStore = function newStore(ctx) {
     }
   }
 
-  function merge(e, list) {
-    if (!isTable(list)) {
-      return;
+  // Reads messages newest first, page by page, until `enough(read)` or the session's first one. Returns undefined when a
+  // page fails: half a history would count as a short one. Async.
+  async function read(e, limit, maxPages, enough) {
+    const base = "/api/session/" + server.EncodeUri(e.sessionId) + "/message?limit=";
+    const list = [];
+    let size = limit;
+    let from = "&order=desc";
+    for (let page = 1; page <= maxPages; page++) {
+      let res = await server.RequestAsync("GET", base + size + from);
+      // A page heavy with images can pass the host's size cap: ask for fewer messages at a time.
+      while (!res.ok && size > TAIL && !disposed) {
+        size = Math.max(TAIL, Math.floor(size / 3));
+        res = await server.RequestAsync("GET", base + size + from);
+      }
+      if (disposed || !res.ok || !isTable(res.json) || !isTable(res.json.data)) {
+        return undefined;
+      }
+      const data = vals(res.json.data);
+      for (const raw of data) {
+        const m = M.compact(raw);
+        if (m) {
+          list.push(m);
+        }
+      }
+      const next = isTable(res.json.cursor) ? res.json.cursor.next : undefined;
+      if (typeof next !== "string" || data.length === 0) {
+        return { list: list, complete: true };
+      }
+      if (enough(list)) {
+        return { list: list, complete: false };
+      }
+      // A cursor carries its order.
+      from = "&cursor=" + server.EncodeUri(next);
     }
-    for (const raw of vals(list)) {
-      const m = M.compact(raw);
-      if (m) {
-        e.byId[m.id] = m;
+    return { list: list, complete: undefined };
+  }
+
+  async function readNew(e) {
+    const known = (list) => list.some((m) => e.ids.has(m.id));
+    if (e.loaded) {
+      const tail = await read(e, TAIL, 1, known);
+      if (!tail || tail.complete !== undefined) {
+        return tail;
       }
     }
-    e.sorted = undefined;
-    e.stats = undefined;
-    e.turn = undefined;
+    // The first read, or more arrived since the last one than a tail holds. Past MAX_PAGES the oldest are left out.
+    const all = await read(e, PAGE, MAX_PAGES, known);
+    return all ? { list: all.list, complete: all.complete !== false } : undefined;
   }
 
-  function base(sessionId) {
-    return "/api/session/" + server.EncodeUri(sessionId) + "/message";
-  }
-
-  // Reads the whole history (first time) or the newest tail. Async.
-  async function load(key, sessionId) {
-    const e = entries[key];
-    if (!e || e.busy || disposed) {
+  async function load(key, e) {
+    if (e.busy || disposed) {
       return;
     }
     e.busy = true;
+    const ticket = e.pace.begin();
     const target = e.wantVersion;
-    let ok = true;
+    let answer = undefined;
     try {
-      if (!e.loaded) {
-        let cursor = undefined;
-        for (let page = 1; page <= MAX_PAGES; page++) {
-          const path =
-            cursor !== undefined
-              ? base(sessionId) + "?limit=" + PAGE + "&cursor=" + server.EncodeUri(cursor)
-              : base(sessionId) + "?order=asc&limit=" + PAGE;
-          const res = await server.RequestAsync("GET", path);
-          if (disposed || !res.ok || !isTable(res.json)) {
-            break;
-          }
-          const data = res.json.data;
-          merge(e, data);
-          const nextCursor = isTable(res.json.cursor) ? res.json.cursor.next : undefined;
-          if (typeof nextCursor !== "string" || !isTable(data) || vals(data).length === 0) {
-            break;
-          }
-          cursor = nextCursor;
-        }
-        e.loaded = true;
-      } else {
-        const res = await server.RequestAsync("GET", base(sessionId) + "?order=desc&limit=" + TAIL);
-        if (res.ok && isTable(res.json)) {
-          merge(e, res.json.data);
-        }
-      }
+      answer = await readNew(e);
     } catch (err) {
-      ok = false;
+      answer = undefined;
     }
     e.busy = false;
-    e.seenVersion = target;
     if (disposed) {
       return;
     }
-    if (!ok) {
-      e.loaded = true;
+    e.pace.end(ticket, answer !== undefined);
+    if (answer) {
+      const list = M.reconcile(e.list, answer.list, answer.complete);
+      e.seenVersion = target;
+      if (list !== e.list || !e.loaded) {
+        e.loaded = true;
+        e.list = list;
+        e.ids = new Set(list.map((m) => m.id));
+        e.stats = M.derive(list);
+        e.turn = M.turnSummary(list);
+        revs += 1;
+        e.rev = revs;
+        changed.Fire();
+      }
     }
-    changed.Fire();
-    // The session moved on while we read: read the tail again, after a breath so streaming stays cheap.
-    if (e.wantVersion !== e.seenVersion) {
-      task.delay(1.5, async () => {
-        await load(key, sessionId);
-      });
+    // The session moved on while we read, or the read failed: again, after a breath so streaming stays cheap. A server
+    // that keeps failing is asked only as long as something shows the session.
+    if (e.wantVersion !== e.seenVersion && e.pace.fails() <= 3) {
+      schedule(key, e);
+    }
+  }
+
+  // One read per session at a time, no sooner than its pace allows.
+  function schedule(key, e) {
+    if (disposed || e.busy || e.queued) {
+      return;
+    }
+    e.queued = true;
+    const start = () => {
+      e.queued = false;
+      return entries[key] === e ? load(key, e) : undefined;
+    };
+    const wait = e.pace.wait();
+    if (wait > 0) {
+      task.delay(wait / 1000, start);
+    } else {
+      task.defer(start);
     }
   }
 
@@ -410,41 +481,35 @@ M.newStore = function newStore(ctx) {
   store.changed = changed;
 
   // What a render shows for a session. Never awaits; schedules reads as the session's messages move.
-  // Returns [stats, turn] where turn is the newest settled turn summary, or undefined.
+  // Returns [stats, turn, rev] where turn is the newest settled turn summary; stats and turn are undefined until the
+  // whole history has been read.
   store.get = function get(serverId, sessionId, messagesVersion) {
     const key = serverId + "\n" + sessionId;
+    clock += 1;
     let e = entries[key];
     if (!e) {
-      e = { byId: {}, loaded: false, busy: false, seenVersion: -1, wantVersion: messagesVersion, usedAt: 0 };
+      e = {
+        sessionId: sessionId,
+        list: [],
+        ids: new Set(),
+        loaded: false,
+        busy: false,
+        queued: false,
+        pace: Pace.new(() => system.Now(), PAUSE),
+        seenVersion: undefined,
+        wantVersion: messagesVersion,
+        usedAt: clock,
+        rev: 0,
+      };
       entries[key] = e;
       evict();
     }
-    clock += 1;
     e.usedAt = clock;
     e.wantVersion = messagesVersion;
-    if (!e.busy && e.seenVersion !== messagesVersion && !disposed) {
-      e.busy = true; // held until the deferred read starts, so a burst of renders schedules one read
-      task.defer(async () => {
-        e.busy = false;
-        await load(key, sessionId);
-      });
+    if (e.seenVersion !== messagesVersion) {
+      schedule(key, e);
     }
-    if (!e.loaded) {
-      return [undefined, undefined];
-    }
-    if (!e.stats) {
-      const list = Object.values(e.byId);
-      list.sort((a, b) => {
-        if (a.created !== b.created) {
-          return a.created < b.created ? -1 : 1;
-        }
-        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-      });
-      e.sorted = list;
-      e.stats = M.derive(list);
-      e.turn = M.turnSummary(list);
-    }
-    return [e.stats, e.turn];
+    return [e.stats, e.turn, e.rev];
   };
 
   return store;

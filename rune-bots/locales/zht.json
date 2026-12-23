@@ -27,6 +27,7 @@
   "settings.remote.urlPlaceholder": "http://127.0.0.1:8789",
   "settings.remote.token": "權杖",
   "settings.remote.save": "儲存伺服器設定",
+  "settings.remote.tokenPlain": "系統沒有可用的鑰匙圈，token 會以未加密形式儲存在外掛設定裡。",
   "settings.avatars": "頭像",
   "settings.avatars.description": "Open Bot Avatar，作者 Dominik Scholz（MIT）。形狀代表身分，顏色只是繪製選項。",
   "settings.avatars.show": "顯示頭像",

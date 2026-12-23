@@ -22,10 +22,12 @@ const GAP_Y = Graph.GAP_Y;
 const PAD = Graph.PAD;
 const FIT_MIN = Graph.FIT_MIN;
 
-/** CardState: "running" | "done" | "error" | "stopped" | "idle" */
+/** CardState: "running" | "attention" | "done" | "error" | "stopped" | "idle" */
 Graph.stateOf = function stateOf(status) {
   if (status === "running") {
     return "running";
+  } else if (status === "attention") {
+    return "attention";
   } else if (status === "failed") {
     return "error";
   } else if (status === "interrupted") {
@@ -47,9 +49,14 @@ Graph.textLines = function textLines(text, width) {
     return 0;
   }
   const w = width ?? CARD_W;
+  // Past this the card is at its three lines whatever follows.
+  const enough = (3 * (w - 18)) / 0.9;
   let units = 0;
   for (const ch of text) {
     units += Text.isWide(ch.codePointAt(0)) ? 10 : 5.5;
+    if (units > enough) {
+      return 3;
+    }
   }
   return Math.min(3, Math.max(1, Math.ceil((units * 0.9) / (w - 18))));
 };
@@ -61,7 +68,7 @@ Graph.cardHeight = function cardHeight(lines) {
 /** FoldOptions: { auto: boolean, folded: {[id]: true}, expanded: {[id]: true}, keep: {[id]: true} } */
 
 function settledTree(node) {
-  if (node.status === "running") {
+  if (node.status === "running" || node.status === "attention") {
     return false;
   }
   for (const child of node.children) {
@@ -290,18 +297,38 @@ function run(source, cols) {
   return { cards: cards, edges: edges, cols: cols, width: width + PAD, height: height + PAD };
 }
 
+/** Exact card-tree shape: the chosen columns depend only on this, not on live node data. */
+function structureSignature(card) {
+  let out = "(" + card.id;
+  for (const child of card.children) {
+    out += structureSignature(child);
+  }
+  return out + ")";
+}
+
+let colsCacheKey = "";
+let colsCacheValue = 1;
+
 /** The widest band count that still fits the panel at a readable scale (>= 0.78), then with 20% slack, then one column. */
 Graph.layoutCards = function layoutCards(root, viewWidth) {
+  const key = viewWidth + ":" + structureSignature(root);
+  if (key === colsCacheKey) {
+    return run(root, colsCacheValue);
+  }
   const room = (viewWidth - 24) / FIT_MIN;
   const widest = Graph.bandColsFor(viewWidth);
   for (const slack of [1, 1.2]) {
     for (let cols = widest; cols >= 2; cols--) {
       const layout = run(root, cols);
       if (layout.width <= room * slack) {
+        colsCacheKey = key;
+        colsCacheValue = cols;
         return layout;
       }
     }
   }
+  colsCacheKey = key;
+  colsCacheValue = 1;
   return run(root, 1);
 };
 
@@ -338,16 +365,6 @@ Graph.anyCardVisible = function anyCardVisible(bx, by, k, cards, viewW, viewH) {
 Graph.cardFullyVisible = function cardFullyVisible(bx, by, k, card, viewW, viewH) {
   const r = Graph.cardRect(bx, by, k, card);
   return r.left >= 0 && r.top >= 0 && r.right <= viewW && r.bottom <= viewH;
-};
-
-/** Whether at least one of these cards lies whole inside the viewport. */
-Graph.anyCardFullyVisible = function anyCardFullyVisible(bx, by, k, cards, viewW, viewH) {
-  for (const card of cards) {
-    if (Graph.cardFullyVisible(bx, by, k, card, viewW, viewH)) {
-      return true;
-    }
-  }
-  return false;
 };
 
 /**

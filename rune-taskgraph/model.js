@@ -5,11 +5,17 @@ const Text = require("./text");
 
 /**
  * TaskNode: { id, role: "main"|"subagent"|"side", preview, activity, tokens?, startedAt, endedAt?, parentID?, title,
- *   summary, prompt, agent, status: "running"|"succeeded"|"failed"|"interrupted"|"idle", createdAt, children }
- * TaskStats: { sessions, completed, running, failed, interrupted }
+ *   summary, prompt, agent, status: "running"|"attention"|"succeeded"|"failed"|"interrupted"|"idle", createdAt, children }
+ * TaskStats: { sessions, completed, running, attention, failed, interrupted }
  */
 
 const Model = {};
+
+/** The panel's views, in the switch's order. */
+Model.MODES = ["graph", "tree", "time"];
+Model.modeOf = function modeOf(value) {
+  return Model.MODES.includes(value) ? value : "graph";
+};
 
 function isTable(value) {
   return typeof value === "object" && value !== null;
@@ -53,7 +59,8 @@ const GENERIC = ["child session", "new session", "untitled"];
 // Lua `"^" .. prefix .. "%s+%-%s+"`; the prefixes hold no pattern characters.
 const GENERIC_DASHED = GENERIC.map((prefix) => new RegExp("^" + prefix + "[ \\t\\n\\v\\f\\r]+-[ \\t\\n\\v\\f\\r]+"));
 
-function genericTitle(title) {
+/** A title that names nothing: the prompt stands in for it. */
+Model.genericTitle = function genericTitle(title) {
   if (typeof title !== "string" || Text.trim(title) === "") {
     return true;
   }
@@ -64,7 +71,7 @@ function genericTitle(title) {
     }
   }
   return false;
-}
+};
 
 function shortTitle(value, limit) {
   const max = limit ?? 76;
@@ -94,6 +101,29 @@ Model.sideChatOf = function sideChatOf(info) {
 function created(info) {
   return isTable(info.time) && typeof info.time.created === "number" ? info.time.created : 0;
 }
+
+/** The model a session runs with, `{ id, providerID, variant? }`, or undefined while the server names none. */
+Model.modelOf = function modelOf(info) {
+  const model = isTable(info) ? info.model : undefined;
+  if (!isTable(model)) {
+    return undefined;
+  }
+  const id = model.id ?? model.modelID;
+  if (typeof id !== "string" || id === "") {
+    return undefined;
+  }
+  const variant = typeof model.variant === "string" && model.variant !== "" && model.variant !== "default" ? model.variant : undefined;
+  return { id: id, providerID: typeof model.providerID === "string" ? model.providerID : "", variant: variant };
+};
+
+/** "DeepSeek V4.1 Flash · high": the catalog's name (the id's last part without one) and the variant, if any. */
+Model.modelLabel = function modelLabel(model, name) {
+  if (!model) {
+    return "";
+  }
+  const shown = typeof name === "string" && name !== "" ? name : model.id.split("/").pop() || model.id;
+  return model.variant ? `${shown} · ${model.variant}` : shown;
+};
 
 /**
  * input: { root, sessions, summaries, running, agents?, sideChats?, details?,
@@ -147,16 +177,19 @@ Model.buildTaskTree = function buildTaskTree(input) {
     }
     visited[info.id] = true;
 
-    const prompt = Model.cleanPrompt(input.summaries[info.id], 20000);
+    // Summaries are stored already cleaned and clipped by family; only clip here.
+    const rawPrompt = input.summaries[info.id];
+    const prompt = typeof rawPrompt === "string" && rawPrompt !== "" ? Text.clip(rawPrompt, 20000) : "";
     let title;
     if (isRoot) {
       if (typeof info.title === "string" && info.title !== "") {
         title = info.title;
       } else {
-        title = Model.cleanPrompt(prompt, 76) !== "" ? Model.cleanPrompt(prompt, 76) : words.mainSession;
+        const fromPrompt = Text.clip(prompt, 76);
+        title = fromPrompt !== "" ? fromPrompt : words.mainSession;
       }
-    } else if (genericTitle(info.title)) {
-      const fromPrompt = Model.cleanPrompt(prompt, 76);
+    } else if (Model.genericTitle(info.title)) {
+      const fromPrompt = Text.clip(prompt, 76);
       title = fromPrompt !== "" ? fromPrompt : words.untitled.split("{{n}}").join(String(index));
     } else {
       title = info.title;
@@ -171,8 +204,14 @@ Model.buildTaskTree = function buildTaskTree(input) {
       }
     }
 
-    const live = input.running[info.id] === true;
+    const runningValue = input.running[info.id];
+    const live = runningValue === true || runningValue === "attention";
+    const attentionMap = isTable(input.attention) ? input.attention : undefined;
     const detail = details[info.id];
+    const attention =
+      runningValue === "attention" ||
+      (attentionMap !== undefined && attentionMap[info.id] === true) ||
+      (isTable(detail) && (detail.attention === true || detail.state === "attention" || detail.status === "attention"));
     const side = sideChats[info.id] === true;
     const time = isTable(info.time) ? info.time : {};
     let agent;
@@ -185,7 +224,7 @@ Model.buildTaskTree = function buildTaskTree(input) {
     }
     let summary;
     if (prompt !== "") {
-      summary = Model.cleanPrompt(prompt);
+      summary = Text.clip(prompt, 220);
     } else if (isRoot) {
       summary = words.mainSession;
     } else {
@@ -204,7 +243,8 @@ Model.buildTaskTree = function buildTaskTree(input) {
       summary: summary,
       prompt: prompt,
       agent: agent,
-      status: Model.statusFor(info, live),
+      model: Model.modelOf(info),
+      status: attention ? "attention" : Model.statusFor(info, live),
       createdAt: created(info),
       children: children,
     };
@@ -218,6 +258,7 @@ function addStats(a, b) {
     sessions: a.sessions + b.sessions,
     completed: a.completed + b.completed,
     running: a.running + b.running,
+    attention: (a.attention ?? 0) + (b.attention ?? 0),
     failed: a.failed + b.failed,
     interrupted: a.interrupted + b.interrupted,
   };
@@ -229,6 +270,7 @@ Model.collectStats = function collectStats(node, includeRoot) {
     sessions: self ? 1 : 0,
     completed: self && node.status === "succeeded" ? 1 : 0,
     running: self && node.status === "running" ? 1 : 0,
+    attention: self && node.status === "attention" ? 1 : 0,
     failed: self && node.status === "failed" ? 1 : 0,
     interrupted: self && node.status === "interrupted" ? 1 : 0,
   };

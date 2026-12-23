@@ -24,8 +24,12 @@ function head(s, n) {
   if (n <= 0) {
     return "";
   }
-  const points = [...s];
-  if (points.length <= n) {
+  if (s.length <= n) {
+    return s;
+  }
+  // A code point takes at most two units: the rest of a long text is never expanded.
+  const points = [...s.slice(0, 2 * n)];
+  if (points.length <= n && s.length <= 2 * n) {
     return s;
   }
   return points.slice(0, n).join("");
@@ -46,7 +50,7 @@ function squash(s) {
 
 /** `s` cut to `limit` code points, ending with an ellipsis when cut. */
 function clip(s, limit) {
-  if (len(s) <= limit) {
+  if (s.length <= limit || (s.length <= 2 * limit && len(s) <= limit)) {
     return s;
   }
   return trimEnd(head(s, limit - 1)) + "…";
@@ -56,10 +60,12 @@ function clip(s, limit) {
 function stripTag(s, tag) {
   const open = "<" + tag;
   const close = "</" + tag + ">";
-  let out = s;
+  // One lowered copy, since ASCII lowering keeps every offset; removing in slices at the end is O(n).
+  const lower = asciiLower(s);
   let from = 0;
+  let out = "";
+  let last = 0;
   while (true) {
-    const lower = asciiLower(out);
     const a = lower.indexOf(open, from);
     if (a < 0) {
       break;
@@ -75,10 +81,11 @@ function stripTag(s, tag) {
       break;
     }
     const b = c + close.length;
-    out = out.slice(0, a) + " " + out.slice(b);
-    from = a + 1;
+    out += s.slice(last, a) + " ";
+    last = b;
+    from = b;
   }
-  return out;
+  return last === 0 ? s : out + s.slice(last);
 }
 
 /** Removes fenced code blocks (```...```). */

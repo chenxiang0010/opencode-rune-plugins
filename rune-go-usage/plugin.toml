@@ -6,10 +6,11 @@ version = "0.0.1"
 contract = "1.22"
 entry = "init.js"
 # Rune 1.1.1 default-denies privileged host capabilities. Http (Console usage export) needs
-# network; Process (PowerShell DPAPI for the stored Console key) needs process. The Claude and GPT limits use
-# process too: they ask the installed Claude Code and Codex CLI, which hold their own sign-ins. Server reads,
-# stores and UI services need none.
-capabilities = ["network", "process"]
+# network; Secrets (the Console key, in the system's credential store) needs secrets; Process needs process: the
+# Claude and GPT limits ask the installed Claude Code and Codex CLI, which hold their own sign-ins, a PowerShell child
+# adds up their session files, and another one unlocks a Console key saved before 0.8.0. Server reads, stores and UI
+# services need none.
+capabilities = ["network", "process", "secrets"]
 description = "Session speed card and a Go quota chip in the session header, a sidebar quota block and titlebar pill, and a usage report with charts, CSV export, the Console export and display options."
 homepage = "https://github.com/anak1n-twelf/opencode-rune-usage"
 
@@ -22,5 +23,20 @@ name = "sidebarPreferences"
 [[stores]]
 name = "sidebarQuota"
 
+# The Console key as versions before 0.8.0 saved it; emptied once it is in the credential store.
 [[stores]]
 name = "console-key"
+
+# Which saved Console key is in use, never the key.
+[[stores]]
+name = "console-link"
+
+# The last figures read, so the report opens with them.
+[[stores]]
+name = "cache-console-history"
+
+[[stores]]
+name = "cache-codex"
+
+[[stores]]
+name = "cache-claudecode"

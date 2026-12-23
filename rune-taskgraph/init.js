@@ -36,6 +36,12 @@ module.exports = plugin.defineWindow((ctx) => {
   const theme = ctx.GetService("Theme");
   const store = ctx.GetService("Store");
   const server = ctx.GetService("Server");
+  let tabs;
+  try {
+    tabs = ctx.GetService("Tabs");
+  } catch (e) {
+    tabs = undefined;
+  }
   let composer;
   try {
     composer = ctx.GetService("Composer");
@@ -80,7 +86,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // Auto-open: only for a NEW direct subagent of the conversation on screen; a Tasks tab already showing stays, a tab
   // the reader is on is not taken over (Tasks is added behind it), and narrow windows are left alone.
-  let revealQueued = false;
+  let burst = [];
+  let revealScheduled = false;
   function reveal(sessionId) {
     const routed = sessions.Routed();
     if (disposed || !routed || routed.id !== sessionId) {
@@ -102,7 +109,7 @@ module.exports = plugin.defineWindow((ctx) => {
     layout.OpenPanel(PANEL_ID);
   }
   function onSubagent(parentId, data) {
-    if (disposed || pref("autoOpen") === false || revealQueued) {
+    if (disposed || pref("autoOpen") === false) {
       return;
     }
     const routed = sessions.Routed();
@@ -110,28 +117,37 @@ module.exports = plugin.defineWindow((ctx) => {
       return;
     }
     // Side chats are forks, not children; a real child is a subagent.
-    const title = typeof data.title === "string" ? data.title : "";
-    if (title.startsWith("Side chat") || title.startsWith("Chat lateral")) {
+    if (Model.sideChatOf(data) || Model.isEvolveReviewer(data)) {
       return;
     }
-    if (title.startsWith("Evolve review") || title.startsWith("Revisión de Evolve") || Model.isEvolveReviewer(data)) {
+    // A burst of creations is judged once, at the end of the window: one real subagent in it is enough.
+    burst.push({ parentId: parentId, data: data });
+    if (revealScheduled) {
       return;
     }
-    revealQueued = true;
-    task.delay(AUTO_OPEN_DEBOUNCE, () => {
-      task.spawn(async () => {
-        // Evolve marks its reviewer fork right after creating it (a fork takes no metadata): look again first.
-        if (typeof data.id === "string" && (await isReviewerNow(data.id))) {
-          revealQueued = false;
-          return;
+    revealScheduled = true;
+    task.delay(AUTO_OPEN_DEBOUNCE, async () => {
+      const created = burst;
+      burst = [];
+      revealScheduled = false;
+      for (const one of created) {
+        const now = sessions.Routed();
+        if (disposed || !now || now.id !== one.parentId) {
+          continue;
         }
-        revealQueued = false;
-        reveal(parentId);
-      });
+        // Evolve marks its reviewer fork right after creating it (a fork takes no metadata): look again first when
+        // the event carries no metadata of its own.
+        const id = one.data.sessionID ?? one.data.id;
+        if (!isTable(one.data.metadata) && typeof id === "string" && (await isReviewerNow(id))) {
+          continue;
+        }
+        reveal(one.parentId);
+        return;
+      }
     });
   }
 
-  const family = FamilyModule.new(ctx, { panelId: PANEL_ID, t: T, onSubagent: onSubagent });
+  const families = FamilyModule.new(ctx, { panelId: PANEL_ID, t: T, onSubagent: onSubagent });
 
   function collectSubagents(tree) {
     const out = [];
@@ -152,22 +168,23 @@ module.exports = plugin.defineWindow((ctx) => {
     return collectSubagents(tree).filter((node) => node.status === "succeeded" || node.status === "failed" || node.status === "interrupted");
   }
 
-  /** The loaded tree when it belongs to the routed session. */
-  function routedTree() {
+  /** The routed session's family, once it is in. */
+  function routedFamily() {
+    // Read so a menu follows it.
+    families.changed.Version();
     const routed = sessions.Routed();
-    if (!routed || typeof routed.id !== "string" || family.sessionId !== routed.id) {
-      return undefined;
-    }
-    return family.getTree();
+    return routed ? families.find(routed.id) : undefined;
+  }
+  function routedTree() {
+    const family = routedFamily();
+    return family ? family.getTree() : undefined;
   }
 
   /** Synchronous `@task:` suggestions from the family already in memory (host caps at 32 items). */
   function mentionItems(text, context) {
     const sessionId = context && typeof context.sessionId === "string" ? context.sessionId : undefined;
-    if (!sessionId || family.sessionId !== sessionId) {
-      return [];
-    }
-    const tree = family.getTree();
+    const family = families.find(sessionId);
+    const tree = family ? family.getTree() : undefined;
     if (!tree) {
       return [];
     }
@@ -206,10 +223,12 @@ module.exports = plugin.defineWindow((ctx) => {
     return lines.join("\n");
   }
 
-  // A running clock for the open detail popover (1 Hz, only while it is open).
+  // A running clock for the open detail popover (1 Hz, only while it is open; it redraws only for a running node).
   const clock = ctx.CreateSignal();
   let clockRunning = false;
-  function startClock() {
+  let detailId;
+  function startClock(id) {
+    detailId = id;
     if (clockRunning || disposed) {
       return;
     }
@@ -217,7 +236,7 @@ module.exports = plugin.defineWindow((ctx) => {
     task.spawn(async () => {
       while (!disposed && popover.IsOpen("detail")) {
         await task.wait(1);
-        if (!disposed && popover.IsOpen("detail")) {
+        if (!disposed && families.find(detailId)?.running[detailId] && popover.IsOpen("detail")) {
           clock.Fire();
         }
       }
@@ -230,30 +249,26 @@ module.exports = plugin.defineWindow((ctx) => {
     dialog.Open("prompt", { id: id });
   }
 
-  // Layout.OpenSession is fork-only: the official Rune reports contract 1.15 but has no
-  // such function, so detect the method itself rather than trusting the contract number.
-  let canOpenSession = false;
+  // Tabs.Open (since 1.14) opens or focuses a session tab on any connected server: any session, not just open ones.
+  let canOpenTabs = false;
   try {
-    canOpenSession = typeof layout.OpenSession === "function";
+    canOpenTabs = !!tabs && typeof tabs.Open === "function";
   } catch (e) {
-    canOpenSession = false;
+    canOpenTabs = false;
   }
-  function openSession(id) {
+  function openTab(id) {
+    if (!canOpenTabs) {
+      return false;
+    }
     try {
-      layout.OpenSession(id);
-      return true;
+      const tabId = tabs.Open({ sessionId: id });
+      return tabId !== null && tabId !== undefined;
     } catch (e) {
       return false;
     }
   }
-  // The host-drawn popover card (PopoverSpec.surface) is fork-only too: the official Rune
-  // rejects the unknown key, so there the plugin draws its own frame.
-  const chrome = canOpenSession;
-
-  // A child or side chat is not a session tab, so Layout.OpenSession (fork-only) was the only
-  // way to reach its transcript. Cross-plugin panels arrived with 1.15: open the side chat
-  // plugin's transcript panel for the node instead. It shows any session, read from the same
-  // messages API, and is the fallback the original plugin used for non-main nodes.
+  // Without Tabs, a child or side chat has no tab to focus: the side chat plugin's transcript panel (cross-plugin
+  // panels arrived with 1.15) shows any session, read from the same messages API.
   const contractMatch = /^(\d+)\.(\d+)/.exec(String(ctx.contract ?? ""));
   const contractMajor = contractMatch ? Number(contractMatch[1]) : 0;
   const contractMinor = contractMatch ? Number(contractMatch[2]) : 0;
@@ -272,7 +287,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   function openSide(id) {
     const routed = sessions.Routed();
-    const sessionId = (routed && routed.id) || family.sessionId;
+    const sessionId = (routed && routed.id) || families.find(id)?.sessionId;
     if (!sessionId) {
       return false;
     }
@@ -290,15 +305,15 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   /**
-   * Whether `openMain` can actually reach `id` on this host: the routed session, the fork's
-   * Layout.OpenSession, or (official) one of the first nine open tabs.
+   * Whether `openMain` can actually reach `id` on this host: the routed session, Tabs.Open, or
+   * (fallback) one of the first nine open tabs.
    */
   function reachable(id) {
     const routed = sessions.Routed();
     if (routed && routed.id === id) {
       return true;
     }
-    if (canOpenSession) {
+    if (canOpenTabs) {
       return true;
     }
     const open = openSessions();
@@ -311,30 +326,42 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   /**
-   * A press on a card or a row shows its detail popover, as the original does. The popover's "Open transcript"
-   * button opens the session (`openTranscript`); the card itself never does.
+   * The arrow button of a card or a row opens its conversation, as a press on a subagent in the chat does: `Tabs.Open`
+   * with a child's id routes it inside its parent's tab (breadcrumb, Esc back), it does not add a tab. A host that
+   * cannot open the node shows the detail popover instead, which says why.
    */
-  function openDetail(id, anchorKey) {
-    const node = Model.find(family.getTree(), id);
-    const side = node && node.role !== "main" && sideChatAvailable();
+  function openNode(id, anchorKey) {
+    const routed = sessions.Routed();
+    if (!(routed && routed.id === id) && openTab(id)) {
+      popover.Close();
+      return;
+    }
+    openDetail(id, anchorKey);
+  }
+
+  /** The node's detail popover, from a press on its card or row. */
+  function openDetail(id, anchorKey, side) {
+    const node = Model.find(families.find(id)?.getTree(), id);
+    const panel = node && node.role !== "main" && sideChatAvailable();
+    const routed = sessions.Routed();
     popover.Open({
       id: "detail",
       anchorKey: anchorKey,
-      side: "bottom",
+      side: side ?? "bottom",
       align: "start",
       gap: 6,
-      data: { id: id, unreachable: !(side || reachable(id)) },
+      data: { id: id, current: !!routed && routed.id === id, unreachable: !(panel || reachable(id)) },
     });
-    startClock();
+    startClock(id);
   }
 
   /**
-   * Opens the transcript: a non-main node opens the side chat plugin's transcript panel, which can show any session.
-   * Otherwise the session's own tab (fork's Layout.OpenSession), or its tab among the first nine open ones.
+   * Opens the transcript: Tabs.Open routes a subagent inside its parent's tab. Without Tabs, a non-main node falls back to the
+   * side chat plugin's transcript panel, which can show any session.
    */
   function openTranscript(id, role) {
     popover.Close();
-    if (role !== "main" && sideChatAvailable() && openSide(id)) {
+    if (!canOpenTabs && role !== "main" && sideChatAvailable() && openSide(id)) {
       return;
     }
     openMain(id);
@@ -346,7 +373,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (routed && routed.id === id) {
       return;
     }
-    if (canOpenSession && openSession(id)) {
+    if (canOpenTabs && openTab(id)) {
       return;
     }
     const open = openSessions();
@@ -363,16 +390,16 @@ module.exports = plugin.defineWindow((ctx) => {
 
   const view = ViewModule.new({
     ctx: ctx,
-    family: family,
+    families: families,
     t: T,
     prefs: prefs,
     uiChanged: uiChanged,
+    openNode: openNode,
     openDetail: openDetail,
     openTranscript: openTranscript,
     openPrompt: openPrompt,
     openTasks: openTasks,
     panelId: PANEL_ID,
-    chrome: chrome,
   });
 
   // Theme and language changes redraw the memoized panel (the edge SVG bakes theme colours in).
@@ -380,7 +407,6 @@ module.exports = plugin.defineWindow((ctx) => {
     uiChanged.Fire();
   });
   i18n.Changed.Connect(() => {
-    family.treeVersion = -1;
     uiChanged.Fire();
   });
 
@@ -405,18 +431,11 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (v, props) => view.panel(v, props),
   });
 
-  const detailSpec = {
+  ctx.AddPopover({
     id: "detail",
     width: 300,
-    render: (v, props) => {
-      clock.Version();
-      return view.detail(v, props);
-    },
-  };
-  if (chrome) {
-    detailSpec.surface = true;
-  }
-  ctx.AddPopover(detailSpec);
+    render: (v, props) => view.detail(v, props, clock.Version()),
+  });
 
   ctx.AddDialog({
     id: "prompt",
@@ -456,6 +475,29 @@ module.exports = plugin.defineWindow((ctx) => {
     run: openTasks,
   });
 
+  /** With the panel closed, prompts and replies are not in memory: they are read first. */
+  async function insertSummary() {
+    const asked = sessions.Routed();
+    const family = routedFamily();
+    const tree = routedTree();
+    if (!composer || !tree) {
+      return;
+    }
+    await family.readContentFor(finishedSubagents(tree).map((node) => node.id));
+    const routed = sessions.Routed();
+    const ready = routedTree();
+    // The composer on screen may be another session's by now.
+    if (disposed || !ready || !routed || routed.id !== asked.id) {
+      return;
+    }
+    const text = summaryText(ready);
+    if (text !== "") {
+      try {
+        composer.InsertText(text);
+      } catch (e) {}
+    }
+  }
+
   // Composer add-menu entry: inserts a plain-text summary of the finished subagents into the active composer.
   try {
     if (typeof ctx.AddMenuItem === "function") {
@@ -474,16 +516,7 @@ module.exports = plugin.defineWindow((ctx) => {
           return !!tree && finishedSubagents(tree).length > 0;
         },
         run: () => {
-          try {
-            const tree = routedTree();
-            if (!composer || !tree) {
-              return;
-            }
-            const text = summaryText(tree);
-            if (text !== "") {
-              composer.InsertText(text);
-            }
-          } catch (e) {}
+          task.spawn(insertSummary);
         },
       });
     }
@@ -527,6 +560,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const SEGMENTS = [
     { id: "graph", icon: "branch" },
     { id: "tree", icon: "bullet-list" },
+    { id: "time", icon: "clock" },
   ];
   function renderSettings(v) {
     return v.Memo("settings", `${prefs.Version()}:${i18n.Locale().id}`, () => {
@@ -546,10 +580,10 @@ module.exports = plugin.defineWindow((ctx) => {
             { id: "view", title: T("settings.view"), description: T("settings.view.description") },
             ui.segmented({
               items: items,
-              value: pref("mode") === "tree" ? "tree" : "graph",
+              value: Model.modeOf(pref("mode")),
               label: T("settings.view"),
               onChange: (event) => {
-                if (event.value === "graph" || event.value === "tree") {
+                if (Model.MODES.includes(event.value)) {
                   setPref("mode", event.value);
                 }
               },
