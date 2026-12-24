@@ -386,91 +386,160 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 启动时先按当前设置烘焙一张；没烘焙完之前继续显示上一张烘焙图
   ensureFaded(src.Get(), opacity.Get()).catch(function () {});
 
-  // 交给宿主解码的那张图：handedId 是句柄，handedKey 是它对应的文件名。
-  // store.Memory 在热重载后还在，渲染里读它就能在交付完成时自动重画。
-  const handedId = store.Memory("handedImageId", 0);
-  const handedKey = store.Memory("handedImageKey", "");
-  // Memory 会跨热重载存活，但重载后宿主那边的旧句柄已经失效，先清掉等重新交付
-  handedId.Set(0);
-  handedKey.Set("");
+  // ── 壁纸句柄 ────────────────────────────────────────────────────────────────────────
+  // 宿主的插件图片是共享预算：空闲时按「最久没人问过」淘汰，窗口被遮挡时还会释放显存。
+  // 之前侧边栏插件一开（生成的 SVG 撑爆预算），壁纸就成了最久没人问过的那张，被挤掉
+  // 再重新解码——看到的就是闪一下。这里的做法跟 Minimal Pond 一致：
+  //   1. 每秒 Images.State 一次，把它的最近使用时间推到最新，LRU 永远淘汰不到它；
+  //   2. 新图解码完成前继续画旧句柄，换图不闪；
+  //   3. 句柄已经没了（状态不是 loaded/loading）就整张重新加载。
+  const wall = { id: 0, name: "", pending: 0, pendingName: "", flip: 0, gen: 0 };
+  // 句柄换了要重画，render 里读它的 Version()
+  const wallTick = ctx.CreateSignal();
 
-  // 自增令牌：交付是异步的，换图后旧的读取结果回来要丢掉
-  let handoverToken = 0;
-  // 正在交付的文件名，避免同一个名字重复起 PowerShell
-  let handoverFor = "";
-  // 交付失败过的文件名，换来新图前不再重试，免得每帧都起一次 PowerShell
-  let handoverFailed = "";
-
-  // base64 解码成字节。窗口 VM 里没有 Buffer / atob，只能自己算
-  function b64ToBytes(text) {
-    const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const lookup = {};
-    for (let i = 0; i < table.length; i++) lookup[table.charAt(i)] = i;
-    const clean = String(text).replace(/[^A-Za-z0-9+/]/g, "");
-    const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
-    let buffer = 0;
-    let bits = 0;
-    let at = 0;
-    for (let i = 0; i < clean.length; i++) {
-      buffer = (buffer << 6) | lookup[clean.charAt(i)];
-      bits += 6;
-      if (bits >= 8) {
-        bits -= 8;
-        out[at] = (buffer >> bits) & 0xff;
-        at++;
-      }
+  // 取信号/存储值的版本号。老宿主没这个成员时给 0，别让 render 抛错
+  function versionOf(thing) {
+    try {
+      return thing && typeof thing.Version === "function" ? thing.Version() : 0;
+    } catch (e) {
+      return 0;
     }
-    return out.subarray(0, at);
   }
 
-  // 把插件目录里的烘焙图整块读出来交给宿主解码。
-  // 走 Images.FromEncoded 的图不带源文件名，宿主按源 key 回收图片预算时不会把壁纸算进去，
-  // 打开侧边栏插件（会生成大尺寸 SVG）时壁纸就不会被挤掉再重新解码——那一下闪就是这么来的。
-  async function handOver(name) {
+  // 宿主对这个句柄的看法：loaded / loading / lost（没了，或者问不到）
+  function wallState(id) {
+    try {
+      const st = images.State(id);
+      const s = st ? String(st.status || "") : "";
+      return s === "loaded" || s === "loading" ? s : "lost";
+    } catch (e) {
+      return "lost";
+    }
+  }
+
+  // 交回宿主。句柄可能已经没了，忽略报错
+  function dropWall(id) {
+    if (!id) return;
+    try { images.Release(id); } catch (e) {}
+  }
+
+  // 开始解码 name 这张图。解码完成前 wall.id 不动，画面不中断。
+  function loadWall(name) {
     if (!name) return;
-    handoverFor = name;
-    handoverFailed = "";
-    const token = ++handoverToken;
-    const script = [
-      "$ErrorActionPreference = 'Stop'",
-      dirExpr(),
-      "if (-not (Test-Path -LiteralPath $dir)) { throw (" + psQuote(t("err.pluginDir")) + " + $dir) }",
-      "$src = Join-Path $dir '" + psQuote(name) + "'",
-      "if (-not (Test-Path -LiteralPath $src)) { throw (" + psQuote(t("err.sourceImage")) + " + $src) }",
-      "[Convert]::ToBase64String([IO.File]::ReadAllBytes($src))",
-    ].join("\n");
-    const r = await ps(script, 60);
-    // 期间换了图就丢掉这次结果
-    if (token !== handoverToken) return;
-    if (!r.ok || !r.out) {
-      handoverFor = "";
-      handoverFailed = name;
-      return;
+    wall.gen += 1;
+    wall.pendingName = name;
+    const gen = wall.gen;
+    if (wall.pending) {
+      dropWall(wall.pending);
+      wall.pending = 0;
     }
-    const bytes = b64ToBytes(r.out);
-    if (bytes.length === 0) {
-      handoverFor = "";
-      handoverFailed = name;
-      return;
+    // 已经有图在画时把 maxSize 差 1 像素：缓存键跟着变，必然重新解码，
+    // 不会拿回一个已被回收、状态却还写着 loaded 的空壳
+    if (wall.id) wall.flip = 1 - wall.flip;
+    let id = 0;
+    try {
+      id = images.Load(name, { maxSize: MAX_SIZE - wall.flip });
+    } catch (e) {
+      id = 0;
     }
-    const image = images.FromEncoded(bytes);
-    if (token !== handoverToken) return;
-    if (!image) {
-      handoverFor = "";
-      handoverFailed = name;
-      return;
-    }
-    console.log("[wallpaper] handed over " + name + " (" + bytes.length + " bytes, id " + image + ")");
-    const old = Number(handedId.Get()) || 0;
-    handedId.Set(image);
-    handedKey.Set(name);
-    handoverFor = "";
-    // 旧句柄不再画了，交回宿主释放
-    if (old && old !== image) {
-      try { images.Release(old); } catch (e) {}
-    }
-    // handedId 是 Store 值，render 读了它，Set 之后会自动重跑，不用额外通知
+    if (!id) return;
+    wall.pending = id;
+    pollWall(id, name, gen);
   }
+
+  // 等这张图解好。等不到就放掉，旧图继续画，下一轮保活再试
+  function pollWall(id, name, gen) {
+    task.spawn(async () => {
+      for (let i = 0; i < 50; i += 1) {
+        if (wall.gen !== gen || wall.pending !== id) {
+          dropWall(id);
+          return;
+        }
+        const s = wallState(id);
+        if (s === "loaded") {
+          const old = wall.id;
+          wall.pending = 0;
+          wall.pendingName = "";
+          wall.id = id;
+          wall.name = name;
+          if (old && old !== id) dropWall(old);
+          wallTick.Fire();
+          return;
+        }
+        if (s === "lost") break;
+        await task.wait(0.1);
+      }
+      if (wall.pending === id) {
+        wall.pending = 0;
+        wall.pendingName = "";
+      }
+      dropWall(id);
+    });
+  }
+
+  // 每秒一次：问一遍句柄还在不在（顺带把最近使用时间推到最新），不对就重新加载
+  function keepWall() {
+    task.spawn(async () => {
+      while (true) {
+        await task.wait(1);
+        const want = String(fadedSrc.Get() || "");
+        if (!want) {
+          if (wall.id) {
+            const old = wall.id;
+            wall.id = 0;
+            wall.name = "";
+            dropWall(old);
+            wallTick.Fire();
+          }
+          continue;
+        }
+        if (wall.pending) continue;
+        if (wall.name !== want) {
+          loadWall(want);
+          continue;
+        }
+        if (wallState(wall.id) !== "loaded") loadWall(want);
+      }
+    });
+  }
+  // 烘焙出新文件（改不透明度或换图）时立刻切过去，不用等下一轮保活
+  try {
+    fadedSrc.Changed.Connect(function (value) {
+      const name = String(value || "");
+      if (!name) {
+        if (wall.id) {
+          const old = wall.id;
+          wall.id = 0;
+          wall.name = "";
+          dropWall(old);
+          wallTick.Fire();
+        }
+        return;
+      }
+      if (name !== wall.name && name !== wall.pendingName) loadWall(name);
+    });
+  } catch (e) {
+    // 老宿主没有 Changed，靠每秒的保活发现新文件名
+  }
+
+  // 窗口从被遮挡或最小化回来时，宿主可能已经把大图释放了：立刻查一次并重画，
+  // 不用干等下一轮保活（最坏 1 秒的空白）
+  try {
+    app.VisibilityChanged.Connect(function (visible) {
+      if (visible === false || !wall.id) return;
+      if (wallState(wall.id) !== "loaded") {
+        loadWall(String(fadedSrc.Get() || ""));
+      } else {
+        wallTick.Fire();
+      }
+    });
+  } catch (e) {
+    // 老宿主没有这个信号，靠每秒的保活兜底
+  }
+
+  // 启动时立刻绑一次，不用等第一轮保活
+  loadWall(String(fadedSrc.Get() || ""));
+  keepWall();
 
   // 铺满整窗的背景图层
   ctx.AddSlot({
@@ -478,40 +547,16 @@ module.exports = plugin.defineWindow(function (ctx) {
     at: "window.overlay",
     order: -100,
     render: function (view) {
-      const bakedName = String(fadedSrc.Get() || "");
-      if (!bakedName) return null;
-
-      // 交付句柄对得上当前文件名就用它：这图是 Images.FromEncoded 交进来的，
-      // 不挂源文件名，宿主的图片预算回收不会把它算进去，侧边栏一开也不会被挤掉重解码。
-      const delivered = String(handedKey.Get() || "") === bakedName ? Number(handedId.Get()) || 0 : 0;
-      if (!delivered) {
-        // 交付还没完成（或者失败）：先按文件名加载兜底，同时补一次交付
-        if (handoverFor !== bakedName && handoverFailed !== bakedName) {
-          handOver(bakedName).catch(function () { handoverFor = ""; });
-        }
-        const fallback = images.Load(bakedName, { maxSize: MAX_SIZE });
-        const fallbackState = images.State(fallback);
-        const fallbackVersion = "fallback|" + bakedName + "|" + fallbackState.status;
-        return view.Memo("wallpaper", fallbackVersion, function () {
-          return ui.image({
-            key: "wallpaper-bg",
-            image: fallback,
-            w: "full",
-            h: "full",
-            fit: "cover",
-          });
-        });
-      }
-      const bakedImage = delivered;
-      const bakedState = images.State(bakedImage);
-
-      // loading/failed 时也必须保留 slot，返回 null 会把整个壁纸层从 overlay 中卸载。
-      // status 加入 version，解码完成后要重建图片节点，不能复用加载中的空节点。
-      const version = "handed|" + bakedImage + "|" + bakedState.status;
+      const stamp = versionOf(wallTick);
+      const id = wall.id;
+      // 读一次状态：让宿主知道这块画布依赖这张图，也顺便刷新它的最近使用时间
+      const status = id ? wallState(id) : "none";
+      const version = "wall|" + id + "|" + status + "|" + stamp + "|" + versionOf(fadedSrc);
       return view.Memo("wallpaper", version, function () {
+        if (!id) return null;
         return ui.image({
           key: "wallpaper-bg",
-          image: bakedImage,
+          image: id,
           w: "full",
           h: "full",
           fit: "cover",
@@ -519,7 +564,6 @@ module.exports = plugin.defineWindow(function (ctx) {
       });
     },
   });
-
   // 页面标题、命令名是注册时的静态字符串，切语言后要撤掉重注册；
   // render 里的文案宿主会跟着语言自己重跑，不用管。
   let registered = [];
