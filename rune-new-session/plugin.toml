@@ -3,9 +3,25 @@ id = "rune-new-session"
 name = "New session in…"
 version = "0.0.1"
 contract = "1.22"
-# process 用于跑 wsl.exe 枚举未启动的 WSL 发行版
-capabilities = ["process"]
-description = "Add a command and shortcut that starts a new session in a project picked from the server's project list."
+# process 用于跑 wsl.exe 枚举未启动的 WSL 发行版；server-write 用于克隆仓库后登记项目
+capabilities = ["process", "server-write"]
+description = "Add a command and shortcut that starts a new session in a project picked from the server's project list, or clones a git repository and opens it as a new project."
 authors = ["YG"]
 entry = "init.js"
 os = ["windows"]
+
+[[stores]]
+name = "parentDir"
+scope = "global"
+
+[[stores]]
+name = "parentDirs"
+scope = "global"
+
+[[stores]]
+name = "depthOn"
+scope = "global"
+
+[[stores]]
+name = "depth"
+scope = "global"

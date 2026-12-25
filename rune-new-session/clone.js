@@ -1,9 +1,8 @@
-// 克隆仓库 —— OpenCode Rune 桌面端 GUI 插件（窗口部分）
+// 克隆仓库 —— rune-new-session 的克隆模块（窗口部分）
 //
-// Home 视图上方多一行：粘贴 git 地址 → 克隆到指定父目录 → 自动注册项目并开一个新会话。
-// 解决「GUI 里只能打开已有目录」的问题。
+// 由 init.js 通过 setupClone(ctx, hooks) 装配：粘贴 git 地址 → 克隆到指定父目录 →
+// 登记项目并交给 hooks.openProject(serverKey, dir) 开一个新会话。
 
-const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 
 // 默认克隆到哪个父目录（store 里没有值时用这个）
@@ -61,11 +60,11 @@ function overallPercent(p) {
   return Math.max(0, Math.min(100, v));
 }
 
-module.exports = plugin.defineWindow(function (ctx) {
+// 由 rune-new-session 的 init.js 调用：传入插件 ctx 和 hooks（openProject 负责开新会话）
+module.exports = function setupClone(ctx, hooks) {
   const workspace = ctx.GetService("Workspace");
   const proc = ctx.GetService("Process");
   const toast = ctx.GetService("Toast");
-  const layout = ctx.GetService("Layout");
   const server = ctx.GetService("Server");
   const store = ctx.GetService("Store");
   const dialog = ctx.GetService("Dialog");
@@ -91,11 +90,10 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 自己发信号，让渲染重建（克隆状态变了要重画）
   const changed = ctx.CreateSignal();
 
-  // 菜单栏（app 半）点一下就把这个数字 +1，这里收到就弹窗
-  const menuRequest = store.Value("cloneRequest", 0);
-
   // 克隆是否在跑，按钮靠它禁用
   let running = false;
+  // 克隆成功关窗时置真，避免 onDismiss 又把新建会话弹窗打开
+  let succeeded = false;
   // 一行状态文字，显示在输入框下面
   let status = "";
   // 状态是不是失败。不用文案判断（换了语言就认不出来了）
@@ -103,77 +101,42 @@ module.exports = plugin.defineWindow(function (ctx) {
   // git 当前进度：{ phase, pct, detail }；null 表示还没收到进度
   let progress = null;
 
-  // 服务器环境列表：[{ key, label, kind, distro, home, serverKey }]
-  let envs = [];
-  // 当前选的服务器 key
-  let envKey = "";
-  // WSL 发行版 → home 目录（null 表示没探到），缓存着免得每次重扫都跑 wsl.exe
-  const wslHomes = {};
-  // 服务器 key 集合的指纹，只有增删才重扫
-  let lastEnvSig = "";
+  // 克隆目标服务器：local 或 wsl:<distro>，由 open(serverKey) 传入
+  let serverKey = "";
+  // WSL 服务器的 home 缓存，键是服务器 key
+  const homeCache = Object.create(null);
+  // 探 home 的请求序号，防止旧结果覆盖新服务器
+  let homeSeq = 0;
 
-  // 跑一条命令并等它结束（探 WSL 的 home 用）
-  function run(program, args) {
-    return proc.RunAsync({ program: program, args: args, timeout: 60 });
+  // 从服务器 key 判断类型：local、wsl，其它（远程服务器）返回空串
+  function serverKind(key) {
+    if (key === "local") return "local";
+    if (String(key || "").indexOf("wsl:") === 0) return "wsl";
+    return "";
   }
 
-  // 查一个 WSL 发行版的 home 目录。wsl.exe 有时会夹 NUL，清掉再用
-  async function probeWslHome(distro) {
-    // --cd ~：不让 wsl.exe 继承 Windows 的当前目录。不然 WSL 会从 /mnt/<盘>/... 起，
-    // 一跑 git 就弹「在 Windows 驱动器上使用像 git 这样的 I/O 密集型操作性能较差」的提示
-    const out = await run("wsl.exe", ["-d", distro, "--cd", "~", "-e", "bash", "-c", 'echo "$HOME"']);
-    if (!out.ok) return null;
-    const text = (out.stdout || "")
-      .replace(/\u0000/g, "")
-      .replace(/\r/g, "")
-      .trim();
-    const line = text.split("\n").filter(function (s) { return s.trim(); }).pop() || "";
-    return line.indexOf("/") === 0 ? line.trim() : null;
+  // 异步探 WSL 服务器的 home，探到后刷新界面
+  function ensureHome(key) {
+    if (serverKind(key) !== "wsl" || homeCache[key]) return;
+    const seq = ++homeSeq;
+    Promise.resolve(hooks.resolveServerHome(key, "")).then(function (home) {
+      if (seq !== homeSeq) return;
+      if (home) homeCache[key] = home;
+      if (key === serverKey) changed.Fire();
+    }).catch(function () {});
   }
 
-  // 服务器列表 → 能落盘的环境：本机（Windows）和 WSL 发行版。
-  // 按地址加的远程服务器没有文件系统通道，克隆不了，跳过。
-  async function discoverEnvs() {
-    const list = servers.List() || [];
-    const found = [];
-    for (const s of list) {
-      if (s.key === "local" || s.isLocal) {
-        found.push({ key: s.key, label: t("env.thisPc"), kind: "local", serverKey: s.key });
-        continue;
-      }
-      if (s.key.indexOf("wsl:") === 0) {
-        const distro = s.key.slice(4);
-        if (!(distro in wslHomes)) wslHomes[distro] = await probeWslHome(distro);
-        found.push({
-          key: s.key,
-          label: s.name || distro,
-          kind: "wsl",
-          distro: distro,
-          home: wslHomes[distro],
-          serverKey: s.key,
-        });
-      }
-    }
-    return found;
-  }
-
-  // 刷新服务器列表。选择优先级：本页选过的 > 窗口当前服务器 > 第一个
-  async function loadEnvs() {
-    const found = await discoverEnvs();
-    envs = found;
-    lastEnvSig = (servers.List() || []).map(function (s) { return s.key; }).sort().join("|");
-    const keys = found.map(function (e) { return e.key; });
-    if (!envKey || keys.indexOf(envKey) < 0) {
-      const cur = servers.Current();
-      envKey = cur && keys.indexOf(cur) >= 0 ? cur : (keys[0] || "");
-    }
-    changed.Fire();
-  }
-
-  // 当前选的服务器
+  // 当前克隆目标的环境描述；服务器不支持（或还没选）时返回 null
   function currentEnv() {
-    for (const e of envs) if (e.key === envKey) return e;
-    return null;
+    const kind = serverKind(serverKey);
+    if (!kind) return null;
+    return {
+      key: serverKey,
+      kind: kind,
+      distro: kind === "wsl" ? serverKey.slice(4) : "",
+      home: homeCache[serverKey] || null,
+      serverKey: serverKey,
+    };
   }
 
   // 某台服务器的默认父目录：Windows 是 D:\code，WSL 是 ~/code
@@ -202,19 +165,6 @@ module.exports = plugin.defineWindow(function (ctx) {
     parentDirs.Set(next);
   }
 
-  // 服务器下拉的选项
-  function envOptions() {
-    if (!envs.length) return [{ value: "", label: t("env.none") }];
-    return envs.map(function (e) { return { value: e.key, label: e.label }; });
-  }
-
-  // 换服务器
-  function pickServer(key) {
-    if (running || !key) return;
-    envKey = key;
-    changed.Fire();
-  }
-
   // 浅克隆层数：开关没开返回 0（全量克隆），开了返回正整数，填错返回 -1
   function cloneDepth() {
     if (!depthOn.Get()) return 0;
@@ -241,7 +191,7 @@ module.exports = plugin.defineWindow(function (ctx) {
         initial: parentFor(env),
         placeholder: "~/code",
         confirmLabel: t("pickDir.ok"),
-        cancelLabel: t("dialog.close"),
+        cancelLabel: t("dialog.cancel"),
       });
       if (typed && String(typed).trim()) {
         setParentFor(env, String(typed).trim());
@@ -256,16 +206,21 @@ module.exports = plugin.defineWindow(function (ctx) {
     }
   }
 
-  // 打开克隆弹窗，清掉上次的状态文字
-  function openCloneDialog() {
+  // 打开克隆弹窗，清掉上次的状态文字。
+  // 传了 serverKey 就用它（新建会话弹窗里选中的服务器）；不传就用当前选中的或窗口当前服务器
+  function openCloneDialog(key) {
+    const want = key
+      ? String(key)
+      : (hooks.currentServerKey() || servers.Current() || "local");
+    serverKey = want;
+    succeeded = false;
+    ensureHome(serverKey);
     status = "";
     statusFailed = false;
     // 克隆没在跑就清掉上次的进度条；在跑的话保留，别一重开就跳回 0
     if (!running) progress = null;
     // 语言变了的话弹窗标题还是旧的，开之前重注册一次
     if (registeredLocale !== i18n.Locale().id) registerAll();
-    // 服务器列表还没扫过就扫一次（异步，扫完会自己重绘）
-    if (!envs.length) loadEnvs();
     changed.Fire();
     dialog.Open("clone");
     // 弹窗画完再抢焦点，输入框直接能打字（窗口脚本没有 setTimeout，用宿主的帧时钟）
@@ -274,29 +229,9 @@ module.exports = plugin.defineWindow(function (ctx) {
     });
   }
 
-  // 菜单栏点了「克隆仓库…」就弹窗。
-  // 刚启动时先解除武装，等 setup 全部跑完才允许响应，
-  // 免得 store 初值同步触发一次 Changed 就把弹窗顶上来了。
-  let armed = false;
-  let lastMenuRequest = menuRequest.Get();
-  menuRequest.Changed.Connect(function (value) {
-    if (!armed) {
-      lastMenuRequest = value;
-      return;
-    }
-    if (value === lastMenuRequest) return;
-    lastMenuRequest = value;
-    openCloneDialog();
-  });
-  task.delay(0.5, function () {
-    armed = true;
-    lastMenuRequest = menuRequest.Get();
-  });
-
-  // 把克隆出来的目录注册成项目，并开一个新会话的草稿
-  async function openAsProject(env, dir) {
+  // 把克隆出来的目录登记成项目（服务端行为，已实测）；开新会话交给 rune-new-session 的 openProject
+  async function registerProject(env, dir) {
     try {
-      // GET /api/location 会把这个目录登记成项目（服务端行为，已实测）
       // 带上 server 才是那台服务器上的目录
       await server.RequestAsync(
         "GET",
@@ -307,8 +242,6 @@ module.exports = plugin.defineWindow(function (ctx) {
     } catch (e) {
       // 登记失败不影响打开目录，只是侧栏可能不出现这个项目
     }
-    // 在这个目录开一个草稿会话，用户直接就能聊
-    layout.OpenDraft({ serverKey: env.serverKey, directory: dir });
   }
 
   // 解析一行 git 进度输出，更新 progress 并重绘。
@@ -475,9 +408,11 @@ module.exports = plugin.defineWindow(function (ctx) {
     editor.SetText("");
 
     // 弹窗使命完成，先关掉再进项目，免得挡在新会话前面
+    succeeded = true;
     dialog.Close();
 
-    await openAsProject(env, dest);
+    await registerProject(env, dest);
+    await hooks.openProject(env.serverKey, dest);
   }
 
   // 弹窗里的界面：输入地址 → 选目录 → 克隆
@@ -488,6 +423,12 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 弹窗开着的时候不撤（撤了正开着的弹窗会没），等下次打开前再重注册。
   let registered = [];
   let registeredLocale = "";
+
+  // 取消克隆：关掉克隆弹窗，回到最开始的新建会话弹窗（跟取消添加新项目一样）
+  function backToProjects() {
+    dialog.Close();
+    if (hooks && typeof hooks.openDialog === "function") hooks.openDialog();
+  }
 
   // 撤回之前注册的全部贡献
   function withdrawAll() {
@@ -506,6 +447,10 @@ module.exports = plugin.defineWindow(function (ctx) {
     id: "clone",
     title: t("title.clone"),
     size: "normal",
+    // Esc 或点外面关掉时也回到新建会话弹窗；克隆成功关窗不算
+    onDismiss: function () {
+      if (!succeeded && hooks && typeof hooks.openDialog === "function") hooks.openDialog();
+    },
     render: function (view) {
       const rows = [
         ui.text(t("dialog.hint"), {
@@ -523,16 +468,15 @@ module.exports = plugin.defineWindow(function (ctx) {
             clone(ev.text);
           }),
         }),
+        // 目标服务器固定为新建会话弹窗里选中的那台，只读显示
         ui.row({ key: "server-row", gap: 8, align: "center" }, [
-          ui.text(t("dialog.server"), { key: "server-label", size: 12, color: "text-weak" }),
-          ui.serverIndicator({ key: "server-dot", health: servers.Health(envKey) }),
-          ui.select({
-            key: "server",
-            value: envKey,
-            options: envOptions(),
+          ui.serverIndicator({ key: "server-dot", health: servers.Health(serverKey) }),
+          ui.text(hooks.serverLabel(serverKey), {
+            key: "server-label",
+            size: 12,
+            color: "text-weak",
             grow: 1,
-            disabled: running,
-            onChange: view.Handler(function (ev) { pickServer(ev.value); }),
+            truncate: true,
           }),
         ]),
         ui.row({ key: "dest", gap: 8, align: "center" }, [
@@ -606,10 +550,10 @@ module.exports = plugin.defineWindow(function (ctx) {
         ui.row({ key: "actions", gap: 8, justify: "end" }, [
           ui.button({
             key: "cancel",
-            text: t("dialog.close"),
+            text: t("dialog.cancel"),
             variant: "ghost",
             onPress: view.Handler(function () {
-              dialog.Close();
+              backToProjects();
             }),
           }),
           ui.button({
@@ -634,9 +578,9 @@ module.exports = plugin.defineWindow(function (ctx) {
 
     // 命令面板（Ctrl+K）里也能唤起
     registered.push(ctx.AddCommand({
-      id: "open",
+      id: "clone",
       title: t("title.clone"),
-      description: t("command.desc"),
+      description: t("clone.command.desc"),
       keywords: "clone git repo 克隆 仓库 拉取",
       group: t("group.project"),
       run: function () {
@@ -652,16 +596,7 @@ module.exports = plugin.defineWindow(function (ctx) {
     if (!dialog.IsOpen("clone")) registerAll();
   });
 
-  // 服务器增删时重扫（健康状态每几秒跳一次，只在 key 集合变了才重扫）
-  servers.Changed.Connect(function () {
-    const sig = (servers.List() || []).map(function (s) { return s.key; }).sort().join("|");
-    if (sig === lastEnvSig) return;
-    loadEnvs();
-  });
-
-  // 启动时先把服务器列表和 WSL 的 home 探好，弹窗一开就有值
-  task.defer(function () {
-    loadEnvs();
-  });
-});
+  // 暴露给 init.js：open(serverKey) 打开克隆弹窗，serverKey 是新建会话弹窗里选中的服务器
+  return { open: openCloneDialog };
+};
 

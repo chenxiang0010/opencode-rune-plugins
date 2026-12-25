@@ -7,6 +7,7 @@
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
+const setupClone = require("./clone");
 
 // 每个服务器最多列多少个项目，避免弹窗过长
 const MAX_PROJECTS = 300;
@@ -39,6 +40,23 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 数据变了就触发弹窗重绘
   const changed = ctx.CreateSignal();
 
+  // 搜索框自动过滤：输入停下 200ms 后再刷新列表；回车立刻生效
+  let searchTimer = null;
+  let searchSeq = 0;
+  searchEditor.Changed.Connect(function (text) {
+    if (searchTimer) { searchTimer.cancel(); searchTimer = null; }
+    const seq = ++searchSeq;
+    const value = String(text || "");
+    // 文本没变（比如程序回填）就不重绘
+    if (value === search) return;
+    searchTimer = task.delay(0.2, function () {
+      if (seq !== searchSeq) return;
+      searchTimer = null;
+      search = value;
+      changed.Fire();
+    });
+  });
+
   // 文件夹浏览弹窗的状态
   let browseServerKey = "";
   let browseServerLabel = "";
@@ -58,6 +76,9 @@ module.exports = plugin.defineWindow(function (ctx) {
   const driveCache = Object.create(null);
   // 路径输入框
   const browseEditor = ctx.CreateEditor("");
+  // 路径自动跳转的防抖计时器和目录请求序号（避免旧请求覆盖新结果）
+  let browseTimer = null;
+  let browseSeq = 0;
 
   // 取当前界面语言的文案；key 缺失时宿主会回退到 en.json，再不行返回 key 本身
   function t(key, args) {
@@ -319,6 +340,17 @@ module.exports = plugin.defineWindow(function (ctx) {
     dialog.Close();
   }
 
+  // 挂上克隆模块：克隆完把目标目录交给上面的 openProject 开新会话
+  const cloneApi = setupClone(ctx, {
+    openProject: openProject,
+    // 克隆弹窗取消/Esc 时回到新建会话弹窗
+    openDialog: openDialog,
+    serverLabel: serverLabel,
+    resolveServerHome: resolveServerHome,
+    // 命令面板唤起克隆时，默认用新建会话弹窗当前选中的服务器
+    currentServerKey: function () { return selectedServerKey; },
+  });
+
   // 打开主弹窗：先清空搜索、拉数据，再显示
   async function openDialog() {
     search = "";
@@ -394,12 +426,14 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 浏览弹窗跳到指定目录并列出子目录；Windows 的虚拟顶层列出所有盘符
   async function browseTo(dir) {
     if (!browseServerKey) return;
+    const seq = ++browseSeq;
     if (dir === DRIVES_ROOT) {
       browseLoading = true;
       browseError = "";
       changed.Fire();
       try {
         const drives = browseServerKey === "local" ? await listWindowsDrives(browseServerKey) : [];
+        if (seq !== browseSeq) return;
         browseDir = DRIVES_ROOT;
         browseEntries = drives.map(function (d) { return { name: d, path: d }; });
         browseEditor.SetText("");
@@ -417,6 +451,8 @@ module.exports = plugin.defineWindow(function (ctx) {
     changed.Fire();
     try {
       const res = await listDirs(browseServerKey, dir);
+      // 已经跳到别的目录了，丢掉这次结果
+      if (seq !== browseSeq) return;
       // 没指定目录时用服务器返回的默认位置
       browseDir = dir || res.base || "";
       browseEntries = res.dirs;
@@ -432,6 +468,40 @@ module.exports = plugin.defineWindow(function (ctx) {
       changed.Fire();
     }
   }
+
+  // 输入路径时自动跳转：只有目录能列出来才跳，输到一半的路径不报错、不闪加载态
+  async function autoBrowseTo(dir) {
+    if (!browseServerKey) return;
+    const seq = ++browseSeq;
+    try {
+      const res = await listDirs(browseServerKey, dir);
+      if (seq !== browseSeq) return;
+      browseDir = dir || res.base || "";
+      browseEntries = res.dirs;
+      browseError = "";
+      browseLoading = false;
+      browseEditor.SetText(browseDir);
+      if (!browseHome) {
+        browseHome = await resolveServerHome(browseServerKey, browseDir);
+      }
+      changed.Fire();
+    } catch (e) {
+      // 路径还不完整或不存在：保持现状，等用户继续输入
+    }
+  }
+
+  // 路径输入框输入停下 400ms 后自动跳转；回车仍然立刻跳
+  browseEditor.Changed.Connect(function (text) {
+    if (browseTimer) { browseTimer.cancel(); browseTimer = null; }
+    const raw = String(text || "").trim();
+    if (!raw) return;
+    browseTimer = task.delay(0.4, function () {
+      browseTimer = null;
+      const input = normalizeDirInput(raw);
+      if (!input || input === browseDir) return;
+      autoBrowseTo(input);
+    });
+  });
 
   // 打开文件夹浏览弹窗：先看服务器默认位置，能拿到主目录就从主目录开始
   async function openBrowser(serverKey) {
@@ -490,6 +560,8 @@ module.exports = plugin.defineWindow(function (ctx) {
         icon: "search",
         clearable: true,
         onSubmit: view.Handler(function (ev) {
+          if (searchTimer) { searchTimer.cancel(); searchTimer = null; }
+          searchSeq++;
           search = String(ev.text || "");
           changed.Fire();
         }),
@@ -516,6 +588,15 @@ module.exports = plugin.defineWindow(function (ctx) {
           disabled: !current,
           onPress: view.Handler(function () {
             if (current) openBrowser(current.key);
+          }),
+        }),
+        ui.button({
+          key: "clone-repo",
+          text: t("menubar.clone"),
+          disabled: !current,
+          onPress: view.Handler(function () {
+            // 克隆弹窗的服务器下拉默认跟当前选中的服务器一致
+            if (current) cloneApi.open(current.key);
           }),
         }),
       ]));
@@ -567,13 +648,14 @@ module.exports = plugin.defineWindow(function (ctx) {
         ui.text(browseServerLabel, { key: "head-sub", size: 12, color: "text-weak" }),
       ]));
 
-      // 路径输入框：回车跳到输入的目录
+      // 路径输入框：输入停下后自动跳转，回车立刻跳
       rows.push(ui.field({
         key: "browse-path",
         editor: browseEditor,
         placeholder: t("browse.path"),
         icon: "folder",
         onSubmit: view.Handler(function (ev) {
+          if (browseTimer) { browseTimer.cancel(); browseTimer = null; }
           const input = normalizeDirInput(String(ev.text || ""));
           if (input) browseTo(input);
         }),
