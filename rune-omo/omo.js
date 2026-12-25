@@ -14,8 +14,10 @@ function targetDir(env) {
   return String(env.pluginsDir || "").replace(/[\\/]+$/, "") + sep + TARGET_NAME;
 }
 
-// 选项文件路径（放在已安装插件目录里，跟着服务器走）
+// 选项文件路径（默认放在已安装插件目录里，跟着服务器走）。
+// 项目级设置时 env.optionsPath 会被调用方换成项目里的 .opencode/oh-my-opencode.jsonc
 function optionsPath(env) {
+  if (env && env.optionsPath) return env.optionsPath;
   const sep = env.kind === "wsl" ? "/" : "\\";
   return targetDir(env) + sep + "options.json";
 }

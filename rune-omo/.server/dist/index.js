@@ -15055,18 +15055,90 @@ function promptDirectivesFor(options, agentId) {
 function optionsFilePath() {
   return resolve24(dirname16(fileURLToPath4(import.meta.url)), "..", "options.json");
 }
-function loadOptions(configured) {
-  let fileOptions = {};
-  try {
-    const file = optionsFilePath();
-    if (existsSync25(file)) {
-      const parsed = JSON.parse(readFileSync16(file, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-        fileOptions = parsed;
+function projectOptionsCandidates(directory) {
+  return [
+    resolve24(directory, ".opencode", "oh-my-opencode.jsonc"),
+    resolve24(directory, ".opencode", "oh-my-opencode.json"),
+    resolve24(directory, ".opencode", "oh-my-openagent.jsonc"),
+    resolve24(directory, ".opencode", "oh-my-openagent.json")
+  ];
+}
+function projectOptionsFilePath(directory) {
+  if (!directory)
+    return "";
+  for (const file of projectOptionsCandidates(directory)) {
+    if (existsSync25(file))
+      return file;
+  }
+  return "";
+}
+function parseJsonc(text) {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") {
+        out += text[i + 1] ?? "";
+        i += 2;
+        continue;
+      }
+      if (c === '"')
+        inString = false;
+      i += 1;
+      continue;
     }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== `
+`)
+        i += 1;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/"))
+        i += 1;
+      i += 2;
+      continue;
+    }
+    if (c === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j]))
+        j += 1;
+      if (text[j] === "}" || text[j] === "]") {
+        i += 1;
+        continue;
+      }
+    }
+    out += c;
+    i += 1;
+  }
+  return JSON.parse(out);
+}
+function readOptionsFile(file) {
+  try {
+    if (!file || !existsSync25(file))
+      return {};
+    const parsed = parseJsonc(readFileSync16(file, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      return parsed;
   } catch {}
+  return {};
+}
+function loadOptions(configured, locationDirectory) {
+  const fileOptions = readOptionsFile(optionsFilePath());
+  const projectOptions = readOptionsFile(projectOptionsFilePath(locationDirectory));
   const inline = configured && typeof configured === "object" && !Array.isArray(configured) ? configured : {};
-  return { ...fileOptions, ...inline };
+  return { ...fileOptions, ...projectOptions, ...inline };
 }
 function unwrapID(value) {
   const record = value;
@@ -15105,7 +15177,7 @@ var index_default = {
       cleanups.push(() => registration.dispose());
       return registration;
     };
-    const optionsNow = () => loadOptions(ctx.options);
+    const optionsNow = () => loadOptions(ctx.options, ctx.location?.directory);
     const categoriesOf = (options) => options.categories && typeof options.categories === "object" && !Array.isArray(options.categories) ? options.categories : undefined;
     const defaultConcurrencyOf = (options) => Number.isFinite(Number(options.default_concurrency)) ? Math.max(1, Number(options.default_concurrency)) : 4;
     const root = findPackageRoot(import.meta.url, await listedRoots(ctx));
@@ -15637,15 +15709,18 @@ Current goal:
       });
     }));
     try {
-      const watchPath = optionsFilePath();
-      const snapshot = () => {
+      const watchPaths = [optionsFilePath()];
+      const watchLocation = ctx.location?.directory;
+      if (watchLocation)
+        watchPaths.push(...projectOptionsCandidates(watchLocation));
+      const snapshot = () => watchPaths.map((file) => {
         try {
-          const info = statSync7(watchPath);
-          return `${info.mtimeMs}:${info.size}`;
+          const info = statSync7(file);
+          return `${file}:${info.mtimeMs}:${info.size}`;
         } catch {
-          return "";
+          return `${file}:none`;
         }
-      };
+      }).join("|");
       let lastSnapshot = snapshot();
       let reloading = false;
       const reloadRegistries = async () => {

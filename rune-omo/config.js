@@ -17,6 +17,89 @@ function psQuote(s) {
   return "'" + String(s).replace(/'/g, "''") + "'";
 }
 
+// 把任意路径转成该环境里能直接访问的写法。
+// WSL 里把 \\wsl$\distro\... 换成 /...，把 C:\... 换成 /mnt/c/...；
+// 本机把正斜杠统一成反斜杠，拼路径时不会混。
+function envPath(env, p) {
+  const raw = String(p || "");
+  if (!raw) return "";
+  if (env && env.kind === "wsl") {
+    const unc = /^[\\/]{2}wsl(?:\$|\.localhost)[\\/][^\\/]+[\\/](.*)$/i.exec(raw);
+    if (unc) return "/" + unc[1].replace(/\\/g, "/");
+    const drive = /^([A-Za-z]):[\\/](.*)$/.exec(raw);
+    if (drive) return "/mnt/" + drive[1].toLowerCase() + "/" + drive[2].replace(/\\/g, "/");
+    return raw.replace(/\\/g, "/");
+  }
+  return raw.replace(/\//g, "\\");
+}
+
+// 按环境的路径分隔符把项目目录和相对片段拼起来
+function joinEnvPath(env, base, parts) {
+  const sep = env && env.kind === "wsl" ? "/" : "\\";
+  return String(base || "").replace(/[\\/]+$/, "") + sep + parts.join(sep);
+}
+
+// 项目级配置文件候选（按优先级：.opencode 下优先，其次项目根；都没有时用第一个新建）
+const PROJECT_CONFIG_FILES = [
+  [".opencode", "opencode.jsonc"],
+  [".opencode", "opencode.json"],
+  ["opencode.jsonc"],
+  ["opencode.json"],
+];
+
+// 项目级 OMO 选项文件候选（跟上游 oh-my-opencode 的约定一致；都没有时用第一个新建）
+const PROJECT_OMO_FILES = [
+  [".opencode", "oh-my-opencode.jsonc"],
+  [".opencode", "oh-my-opencode.json"],
+  [".opencode", "oh-my-openagent.jsonc"],
+  [".opencode", "oh-my-openagent.json"],
+];
+
+// 在一个环境里找出项目实际要用的配置文件 / OMO 选项文件。
+// 一次子进程同时探两类候选，已有就沿用，没有就返回默认位置（保存时会新建）。
+async function resolveProjectPaths(run, env, projectDir) {
+  const base = envPath(env, projectDir);
+  const cfgCands = PROJECT_CONFIG_FILES.map(function (p) { return joinEnvPath(env, base, p); });
+  const omoCands = PROJECT_OMO_FILES.map(function (p) { return joinEnvPath(env, base, p); });
+
+  if (env.kind === "local") {
+    const lines = ["$ErrorActionPreference='SilentlyContinue'", "$cfg = ''", "$omo = ''"];
+    for (const c of cfgCands) lines.push("if (-not $cfg -and (Test-Path -LiteralPath " + psQuote(c) + ")) { $cfg = " + psQuote(c) + " }");
+    for (const c of omoCands) lines.push("if (-not $omo -and (Test-Path -LiteralPath " + psQuote(c) + ")) { $omo = " + psQuote(c) + " }");
+    lines.push("Write-Output ('CFG=' + $cfg)", "Write-Output ('OMO=' + $omo)");
+    const out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", lines.join("\n")]);
+    let cfg = "";
+    let omo = "";
+    for (const line of (out.stdout || "").split(/\r?\n/)) {
+      const s = line.trim();
+      if (s.indexOf("CFG=") === 0) cfg = s.slice(4);
+      else if (s.indexOf("OMO=") === 0) omo = s.slice(4);
+    }
+    return { configPath: cfg || cfgCands[0], optionsPath: omo || omoCands[0] };
+  }
+
+  if (env.kind === "wsl") {
+    const script = [
+      "cfg=''; omo=''",
+      "for p in " + cfgCands.map(shQuote).join(" ") + "; do [ -f \"$p\" ] && { cfg=\"$p\"; break; }; done",
+      "for p in " + omoCands.map(shQuote).join(" ") + "; do [ -f \"$p\" ] && { omo=\"$p\"; break; }; done",
+      "printf 'CFG=%s\\nOMO=%s\\n' \"$cfg\" \"$omo\"",
+    ].join("\n");
+    const out = await run("wsl.exe", ["-d", env.distro, "-e", "bash", "-c", script]);
+    let cfg = "";
+    let omo = "";
+    for (const line of (out.stdout || "").split(/\r?\n/)) {
+      const s = line.trim();
+      if (s.indexOf("CFG=") === 0) cfg = s.slice(4);
+      else if (s.indexOf("OMO=") === 0) omo = s.slice(4);
+    }
+    return { configPath: cfg || cfgCands[0], optionsPath: omo || omoCands[0] };
+  }
+
+  // 远程服务器没有文件通道：返回默认位置，调用方按只读处理
+  return { configPath: cfgCands[0], optionsPath: omoCands[0] };
+}
+
 // 读任意文本文件。文件不存在时返回 missing: true，方便调用方区分“没装”和“读失败”
 async function readTextFile(run, env, filePath) {
   if (env.kind === "local") {
@@ -111,9 +194,11 @@ async function writeConfig(run, env, text) {
 // 把某个 agent 的 model 和 disabled 设成指定值（model 传 null = 删掉；disabled 传 undefined = 不改）
 async function applyAgentModel(run, env, agentId, value, disabled) {
   const read = await readConfig(run, env);
-  if (!read.ok) return read;
+  // 项目级配置文件可能还不存在，第一次保存时从空对象开始建
+  if (!read.ok && !read.missing) return read;
+  const baseText = read.ok ? read.text : "{}";
 
-  const edited = setAgentConfig(read.text, agentId, value, disabled);
+  const edited = setAgentConfig(baseText, agentId, value, disabled);
   if (!edited.ok) return { ok: false, error: edited.error || "err.editFailed" };
   if (edited.text === read.text) return { ok: true, action: "noop", unchanged: true };
 
@@ -139,4 +224,4 @@ async function reloadConfig(run, env) {
   return { ok: false, error: "err.reloadUnsupported" };
 }
 
-module.exports = { readConfig, writeConfig, readTextFile, writeTextFile, applyAgentModel, reloadConfig, shQuote, psQuote };
+module.exports = { readConfig, writeConfig, readTextFile, writeTextFile, applyAgentModel, reloadConfig, resolveProjectPaths, envPath, shQuote, psQuote };
