@@ -62,7 +62,7 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 | 控件 | 作用 |
 | --- | --- |
 | 选择图片… | 原生文件选择框，选中的图自动转 WebP（长边 2560、质量 82）并立刻生效 |
-| 恢复默认 | 回到自带的图 |
+| 恢复默认 | 清掉背景图，回到 Rune 自带的纯色背景，不透明度也回到 15% |
 | 不透明度 | 滑杆 5%–50%，拖动实时预览，松手保存 |
 
 转 WebP 依赖 [ImageMagick](https://imagemagick.org/) 的 `magick`（`scoop install imagemagick`）。没装也能用，会原样复制原格式，只是体积大一些。

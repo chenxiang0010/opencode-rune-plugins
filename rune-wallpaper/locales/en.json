@@ -26,5 +26,6 @@
   "action.reset": "Reset to default",
   "action.reveal": "Show in file manager",
   "command.settings": "Background settings",
-  "group.appearance": "Appearance"
+  "group.appearance": "Appearance",
+  "row.image.none": "None (Rune's default background)"
 }

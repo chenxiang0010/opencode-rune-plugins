@@ -9,9 +9,9 @@ const ui = require("@opencode/ui");
 // 插件 id，要跟 plugin.toml 里的一致；换图片时靠它定位插件目录
 const PLUGIN_ID = "rune-wallpaper";
 
-// 自带的默认图。Images.Load 按插件目录的相对路径读
-// 用 WebP：同样画质下体积只有 PNG 的 1/17，加载和显存占用都更省
-const DEFAULT_SRC = "bg.webp";
+// 默认不铺背景图：空文件名表示不画壁纸，回到 Rune 自带的无背景样式。
+// 之前默认指向 bg.webp（会被换图覆盖），导致「恢复默认」看起来没生效
+const DEFAULT_SRC = "";
 // 默认不透明度：0.15，压得够低才不挡字
 const DEFAULT_OPACITY = 0.15;
 // Rune 空闲回收的图片预算是 16 MiB，解码权重按宽 × 高 × 16 / 3 计算。
@@ -55,13 +55,14 @@ module.exports = plugin.defineWindow(function (ctx) {
   function readBakedPersisted() {
     try {
       const value = JSON.parse(String(bakedPersisted.Get() || ""));
-      if (value && typeof value.name === "string" && value.name) {
+      if (value && typeof value.name === "string" && value.name && String(value.source || "") === String(src.Get() || "")) {
         return value;
       }
     } catch (e) {}
     return null;
   }
-  const initialBaked = readBakedPersisted();
+  // 只有当前 src 有图时才沿用上次烘焙结果；src 为空（无背景）时不能用旧图
+  const initialBaked = src.Get() ? readBakedPersisted() : null;
   // 烘焙好透明度的图片文件名、对应的原图和不透明度。
   // 烘焙图直接带 alpha 像素，渲染时就不需要节点的 opacity，避免整窗离屏图层
   const fadedSrc = store.Memory("fadedSrc", initialBaked ? initialBaked.name : "");
@@ -255,6 +256,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 当前背景图的完整路径，给设置页显示用
   function currentPath() {
     const name = src.Get();
+    if (!name) return t("row.image.none");
     const dir = dirPath.Get();
     if (!dir) return name;
     return dir.replace(/[\\/]+$/, "") + "\\" + name;
@@ -371,12 +373,19 @@ module.exports = plugin.defineWindow(function (ctx) {
     }
   }
 
-  // 回到插件自带的图和不透明度
+  // 回到默认：清掉背景图（不铺图，用 Rune 自带背景），不透明度也恢复默认
   function resetAll() {
     src.Set(DEFAULT_SRC);
     opacity.Set(DEFAULT_OPACITY);
     opacityPreview.Set(0);
-    ensureFaded(DEFAULT_SRC, DEFAULT_OPACITY).catch(function () {});
+    // 让还没跑完的烘焙结果作废，避免旧图回来又把默认状态覆盖掉
+    fadeToken += 1;
+    fadePending.Set(false);
+    fadeFailed.Set(false);
+    fadedSrc.Set("");
+    fadedFor.Set("");
+    fadedAlpha.Set(0);
+    bakedPersisted.Set("");
     toast.Show({ title: t("toast.reset"), variant: "success" });
   }
 

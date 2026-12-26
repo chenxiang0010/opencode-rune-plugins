@@ -26,5 +26,6 @@
   "action.reset": "恢复默认",
   "action.reveal": "在文件管理器中打开",
   "command.settings": "背景图设置",
-  "group.appearance": "外观"
+  "group.appearance": "外观",
+  "row.image.none": "無（使用 Rune 預設背景）"
 }
