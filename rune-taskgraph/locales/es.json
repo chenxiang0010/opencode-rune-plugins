@@ -45,8 +45,6 @@
   "time.peak": "hasta {{count}} a la vez",
   "time.work": "{{time}} de trabajo",
   "time.alone": "{{title}} marcó el final: trabajó sin compañía los últimos {{time}}.",
-  "time.legend.model": "Modelo pensando o escribiendo",
-  "time.legend.tools": "Usando herramientas",
   "fold.one": "Plegar en completados",
   "fold.all": "Plegar los completados",
   "fold.unfoldAll": "Desplegar los completados",

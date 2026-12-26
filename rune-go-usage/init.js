@@ -195,9 +195,12 @@ module.exports = plugin.defineWindow((ctx) => {
       return undefined;
     }
     const compact = compactLatch.resolve("stats:" + sessionId, props.compact === true);
-    // The slot's root element takes the slot's own id, so the anchor (keyed) element sits inside a wrapper.
+    // The slot's root element takes the slot's own id and a memo's root takes the memo's, so the anchor (keyed) element
+    // sits inside a wrapper of its own: without its key the popover opens with nowhere to be drawn.
     return ui.row({ align: "center" }, [
-      view.Memo("gu-stats-chip:" + sessionId, [rev, compact, report.look()].join(":"), () => statsChip(sessionId, stats, turn, compact)),
+      view.Memo("gu-stats-chip:" + sessionId, [rev, compact, report.look()].join(":"), () =>
+        ui.row({ align: "center" }, [statsChip(sessionId, stats, turn, compact)]),
+      ),
     ]);
   }
 
@@ -368,6 +371,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const theme = ctx.GetService("Theme");
   const images = ctx.GetService("Images");
   const GO_PROVIDER = "opencode-go";
+  // OpenCode's own API, free models included: it has no windows of its own, so the header chip shows Go's.
+  const ZEN_PROVIDER = "opencode";
   const ringCache = {};
 
   // Returns [rgb, opacity].
@@ -581,7 +586,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // The header chip shows only the provider of the model in use, and nothing for a provider with no limits here.
     // The titlebar pill draws Go and Claude, Go first.
     const provider = titlebar ? undefined : providerInUse(props.sessionId);
-    const kindOf = (p) => (p === Claude.PROVIDER ? "claude" : GPT.isProvider(p) ? "gpt" : p === GO_PROVIDER ? "go" : undefined);
+    const kindOf = (p) => (p === Claude.PROVIDER ? "claude" : GPT.isProvider(p) ? "gpt" : p === GO_PROVIDER || p === ZEN_PROVIDER ? "go" : undefined);
     if (!titlebar && provider !== undefined && kindOf(provider) === undefined) {
       return undefined;
     }

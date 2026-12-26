@@ -45,8 +45,6 @@
   "time.peak": "up to {{count}} at once",
   "time.work": "{{time}} of work",
   "time.alone": "{{title}} set the end: it ran alone for the last {{time}}.",
-  "time.legend.model": "Model thinking or writing",
-  "time.legend.tools": "Using tools",
   "fold.one": "Fold into completed",
   "fold.all": "Collapse the completed nodes",
   "fold.unfoldAll": "Expand the completed nodes",

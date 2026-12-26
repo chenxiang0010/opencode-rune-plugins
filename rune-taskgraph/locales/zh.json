@@ -45,8 +45,6 @@
   "time.peak": "同时最多 {{count}} 个",
   "time.work": "工作 {{time}}",
   "time.alone": "{{title}} 独自运行了最后 {{time}}，由它收尾。",
-  "time.legend.model": "模型思考或输出",
-  "time.legend.tools": "使用工具",
   "fold.one": "折进已完成",
   "fold.all": "收起已完成的节点",
   "fold.unfoldAll": "展开已完成的节点",

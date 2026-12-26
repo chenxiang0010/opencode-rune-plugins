@@ -16,13 +16,17 @@ const CARD_W = Graph.CARD_W;
 // Timeline: from this panel width up, names get a column of their own; below it they sit above their bar.
 const TIME_WIDE = 620;
 const TIME_NAMES = 210;
-const TIME_STATS = 104;
+const TIME_STATS = 156;
+// The bar's height. The main session's is a hairline: it is the backdrop, not one of the subagents.
+const TIME_BAR = 4;
+const TIME_BAR_MAIN = 2;
+// Colour is only for what is happening or needs a look; what ended is neutral, and fainter when it was stopped.
 const TIME_COLOR = {
   running: "accent",
-  done: "status-success",
+  done: "icon-base",
   error: "status-danger",
   attention: "status-warning",
-  stopped: "status-warning",
+  stopped: "icon-weaker",
   idle: "icon-weaker",
 };
 
@@ -1155,12 +1159,8 @@ View.new = function (deps) {
   }
 
   // ----------------------------------------------------------------------------------------------------------------
-  // Timeline view: one section per batch of subagents, newest first, each with an axis that fills the panel.
-
-  /** "14m" and "1h 5m" for axis marks: no zero units. */
-  function tickLabel(ms) {
-    return ms === 0 ? "0" : Text.duration(ms).replace(/ 0[sm]$/, "");
-  }
+  // Timeline view: one section per batch of subagents, newest first. A line of text and a
+  // thin bar per session; the rest (model, tools, prompt) is in the tooltip and the detail.
 
   function whenLabel(ms, now) {
     const sameDay = i18n.Date(ms, "monthDay") === i18n.Date(now, "monthDay") && now - ms < 86400000;
@@ -1193,63 +1193,48 @@ View.new = function (deps) {
 
     const items = [];
     batches.forEach((batch, index) => {
-      const ticks = Timeline.ticks(batch.end - batch.start, plotW, 56);
       const id = String(batch.start);
-      items.push({ kind: "head", id: "head:" + id, batch: batch, ticks: ticks, first: index === 0 });
+      items.push({ kind: "head", id: "head:" + id, batch: batch, first: index === 0 });
       const own = mainRounds.filter((r) => r[1] > batch.start && r[0] < batch.end);
       if (own.length > 0) {
-        items.push({ kind: "row", id: `${id}:${tree.id}`, node: tree, rounds: own, batch: batch, ticks: ticks });
+        items.push({ kind: "row", id: `${id}:${tree.id}`, node: tree, rounds: own, batch: batch });
       }
       for (const row of batch.rows) {
-        items.push({ kind: "row", id: `${id}:${row.node.id}`, node: row.node, rounds: row.rounds, batch: batch, ticks: ticks });
-      }
-      if (batch.last) {
-        items.push({ kind: "last", id: "last:" + id, batch: batch });
+        items.push({ kind: "row", id: `${id}:${row.node.id}`, node: row.node, rounds: row.rounds, batch: batch });
       }
     });
-    items.push({ kind: "legend", id: "legend" });
 
     const xOf = (batch, t) => ((Math.min(Math.max(t, batch.start), batch.end) - batch.start) / (batch.end - batch.start)) * plotW;
 
     function version(item) {
       const base = `${item.kind}|${item.first ? 1 : 0}|${wide ? 1 : 0}|${inner}|${env}`;
       const b = item.batch;
-      if (!b) {
-        return base;
-      }
       const span = `${base}|${b.start}|${b.end}`;
       if (item.kind !== "row") {
-        return `${span}|${b.rows.length}|${b.work}|${b.peak}|${b.live ? 1 : 0}|${b.last ? b.last.node.title + b.last.alone : ""}|${Math.floor(now / 60000)}`;
+        return `${span}|${b.rows.length}|${b.work}|${b.peak}|${Math.floor(now / 60000)}`;
       }
       const n = item.node;
-      return `${span}|${b.live ? 1 : 0}|${n.status}|${n.title}|${modelText(n)}|${item.rounds.join(";")}|${family.tools[n.id]?.version ?? -1}|${n.id === props.sessionId ? 1 : 0}|${b.last?.node === n ? b.last.from : 0}`;
+      return `${span}|${b.live ? 1 : 0}|${n.status}|${n.title}|${modelText(n)}|${item.rounds.join(";")}|${n.id === props.sessionId ? 1 : 0}|${b.last?.node === n ? b.last.alone : 0}`;
     }
 
     function head(item) {
       const b = item.batch;
-      const facts = [T("subagents", { count: b.rows.length })];
+      const facts = [];
       if (b.peak > 1) {
         facts.push(T("time.peak", { count: b.peak }));
       }
-      if (wide && b.rows.length > 1) {
+      if (b.rows.length > 1) {
         facts.push(T("time.work", { time: Text.duration(b.work) }));
       }
-      // Without a column to its right, a label at the very end would be cut.
-      const labels = item.ticks.filter((t) => wide || xOf(b, b.start + t) <= plotW - 28);
-      const marks = labels.map((t, i) =>
-        ui.box({ key: "t" + i, pin: { left: plotX + xOf(b, b.start + t), top: 0 } }, [
-          ui.text("{1}", { size: 10, color: "text-weaker", tabular: true, noWrap: true }, tickLabel(t)),
-        ])
-      );
-      return ui.col({ w: "full", px: 6, pt: item.first ? 8 : 22, gap: 6 }, [
-        ui.row({ w: "full", gap: 8, align: "center" }, [
-          ui.text("{1}", { size: 13, weight: "semibold", color: "text-strong", noWrap: true }, Text.duration(b.end - b.start)),
-          ui.box({ grow: 1, shrink: true, minW: 0, clip: true, help: T("time.work", { time: Text.duration(b.work) }) }, [
-            ui.text("{1}", META, facts.join(" · ")),
-          ]),
-          ui.text("{1}", { size: 12, color: "text-weak", noWrap: true }, whenLabel(b.start, now)),
+      const mark = (text) => ui.text("{1}", { size: 10, color: "text-weaker", tabular: true, noWrap: true }, text);
+      return ui.col({ w: "full", px: 6, pt: item.first ? 8 : 28, pb: 2, gap: 8 }, [
+        ui.row({ w: "full", gap: 8, align: "center", help: facts.length > 0 ? facts.join(" · ") : undefined }, [
+          ui.text("{1}", { size: 13, weight: "semibold", color: "text-strong", noWrap: true }, whenLabel(b.start, now)),
+          ui.box({ grow: 1 }),
+          ui.text("{1}", { size: 11, color: "text-weak", noWrap: true }, T("subagents", { count: b.rows.length })),
         ]),
-        ui.box({ w: inner, h: 13 }, marks),
+        // The scale: every bar below runs from the batch's start to its end.
+        ui.row({ w: plotX + plotW, pl: plotX, align: "center" }, [mark("0s"), ui.box({ grow: 1 }), mark(Text.duration(b.end - b.start))]),
       ]);
     }
 
@@ -1259,61 +1244,51 @@ View.new = function (deps) {
       return !item.batch.live && (cardState === "running" || cardState === "attention") ? "done" : cardState;
     }
 
-    /** The bar of a row: its rounds, the tool calls inside them, and the stretch it ran alone. */
-    function bar(item, h) {
-      const node = item.node;
+    /** The bar of a row: its rounds in the colour of its state, over a track as long as the batch. */
+    function bar(item) {
       const b = item.batch;
-      const main = node === tree;
+      const main = item.node === tree;
       const color = main ? "icon-weaker" : TIME_COLOR[stateIn(item)] ?? "icon-weaker";
-      const barH = main ? 4 : h - 6;
-      const top = (h - barH) / 2;
-      const out = item.ticks.map((t, i) =>
-        ui.box({ key: "g" + i, pin: { left: Math.min(xOf(b, b.start + t), plotW - 1), top: 0 }, w: 1, h: h, fill: "border-weak" })
-      );
-      const calls = main ? [] : Object.values(family.tools[node.id]?.calls ?? {});
+      const h = main ? TIME_BAR_MAIN : TIME_BAR;
+      const top = (TIME_BAR - h) / 2;
+      const out = [ui.box({ key: "track", pin: { left: 0, top: top }, w: plotW, h: h, radius: h / 2, fill: "border-weak", opacity: 0.6 })];
       item.rounds.forEach((round, i) => {
         const x = xOf(b, round[0]);
-        const w = Math.max(3, xOf(b, round[1]) - x);
-        out.push(ui.box({ key: "r" + i, pin: { left: Math.min(x, plotW - 3), top: top }, w: w, h: barH, radius: Math.min(3, barH / 2), fill: color, opacity: main ? 0.6 : 0.3 }));
-        Timeline.marks(calls, Math.max(round[0], b.start), Math.min(round[1], b.end), w, now).forEach((mark, j) => {
-          out.push(ui.box({ key: `m${i}:${j}`, pin: { left: x + mark[0], top: top }, w: mark[1], h: barH, fill: color }));
-        });
+        const w = Math.max(TIME_BAR, xOf(b, round[1]) - x);
+        out.push(ui.box({ key: "r" + i, pin: { left: Math.min(x, plotW - TIME_BAR), top: top }, w: w, h: h, radius: h / 2, fill: color }));
       });
-      if (b.last && b.last.node === node) {
-        const x = xOf(b, b.last.from);
-        out.push(ui.box({ key: "alone", pin: { left: x, top: 0 }, w: plotW - x, h: h, radius: 4, border: "accent" }));
-      }
-      return ui.box({ w: plotW, h: h }, out);
+      return ui.box({ w: plotW, h: TIME_BAR }, out);
     }
 
     function row(item) {
       const node = item.node;
-      const main = node === tree;
       const current = node.id === props.sessionId;
       const cardState = stateIn(item);
       const key = "time:" + item.id;
-      if (!main) {
-        family.wantTools(node.id);
-      }
       const worked = item.rounds.reduce((sum, r) => sum + (Math.min(r[1], item.batch.end) - Math.max(r[0], item.batch.start)), 0);
-      const model = modelText(node);
-      const name = [
-        stateMark(cardState, 7),
-        ui.box({ grow: 1, shrink: true, minW: 0, clip: true, help: node.title }, [
-          ui.text("{1}", { size: 13, color: "text-strong", truncate: true }, node.title),
-        ]),
-      ];
-      const time = ui.text("{1}", { size: 11, color: "text-weak", mono: true, noWrap: true }, Text.duration(worked));
-      const modelLine = ui.box({ grow: 1, shrink: true, minW: 0, clip: true }, [ui.text("{1}", { size: 11, color: "text-weak", truncate: true }, model)]);
-      const arrow = current
-        ? ui.box({ w: 22, h: 22 })
-        : ui.box(
+      const facts = [node.title, stateWord(cardState), modelText(node)];
+      const l = item.batch.last;
+      if (l && l.node === node) {
+        facts.push(T("time.alone", { title: node.title, time: Text.duration(l.alone) }));
+      }
+      const name = ui.box({ grow: 1, shrink: true, minW: 0, clip: true, help: facts.filter(Boolean).join(" · ") }, [
+        ui.text(
+          "{1}",
+          { size: 13, color: current ? "text-strong" : node === tree ? "text-weak" : "text-base", truncate: true },
+          node === tree ? kindLabel(node) : node.title
+        ),
+      ]);
+      const side = [];
+      if (!current) {
+        side.push(
+          ui.box(
             {
-              w: 22,
-              h: 22,
+              w: 18,
+              h: 18,
               center: true,
               radius: 4,
               hover: "surface-hover",
+              revealOnHover: true,
               role: "button",
               focusable: true,
               help: T("detail.open"),
@@ -1322,8 +1297,16 @@ View.new = function (deps) {
                 deps.openNode(node.id, key);
               },
             },
-            [ui.icon("outline-arrow-up-right", { size: 14, color: "icon-base" })]
-          );
+            [ui.icon("outline-arrow-up-right", { size: 13, color: "icon-base" })]
+          )
+        );
+      }
+      // Finishing is the normal case and goes without saying; any other state is spelled out.
+      if (node !== tree && cardState !== "done") {
+        const tone = cardState === "error" || cardState === "attention" || cardState === "running" ? TIME_COLOR[cardState] : "text-weaker";
+        side.push(ui.text("{1}", { size: 11, color: tone, noWrap: true }, stateWord(cardState)));
+      }
+      side.push(ui.text("{1}", { size: 11, color: "text-weak", tabular: true, noWrap: true }, Text.duration(worked)));
       const press = {
         key: key,
         w: "full",
@@ -1331,7 +1314,7 @@ View.new = function (deps) {
         radius: 4,
         hover: "surface-hover",
         press: "surface-press",
-        selected: current,
+        hoverGroup: true,
         role: "button",
         focusable: true,
         label: node.title,
@@ -1341,40 +1324,20 @@ View.new = function (deps) {
         },
       };
       const line = wide
-        ? ui.row(Object.assign(press, { h: 42, align: "center" }), [
-            ui.col({ w: TIME_NAMES, pr: 14, gap: 1 }, [ui.row({ w: "full", gap: 7, align: "center" }, name), ui.row({ w: "full", pl: 14 }, [modelLine])]),
-            bar(item, 22),
-            ui.row({ w: TIME_STATS, pl: 10, gap: 4, align: "center" }, [ui.box({ grow: 1 }, [time]), arrow]),
+        ? ui.row(Object.assign(press, { h: 30, align: "center" }), [
+            ui.row({ w: TIME_NAMES, pr: 14, align: "center" }, [name]),
+            bar(item),
+            ui.row({ w: TIME_STATS, gap: 7, align: "center" }, [ui.box({ grow: 1 })].concat(side)),
           ])
-        : ui.col(Object.assign(press, { py: 5, gap: 2 }), [
-            ui.row({ w: "full", gap: 7, align: "center" }, name.concat([arrow])),
-            ui.row({ w: "full", pl: 14, gap: 8, align: "center" }, [modelLine, time]),
-            bar(item, 18),
+        : ui.col(Object.assign(press, { pt: 6, pb: 8, gap: 5 }), [
+            ui.row({ w: "full", h: 18, gap: 7, align: "center" }, [name].concat(side)),
+            bar(item),
           ]);
       // As in the tree, the popover's anchor sits inside the memoized element.
       return ui.row({ key: "at:" + key, w: "full" }, [line]);
     }
 
-    function last(item) {
-      const l = item.batch.last;
-      return ui.row({ w: "full", px: 6, pt: 4, gap: 7, align: "start" }, [
-        ui.box({ w: 8, h: 8, mt: 4, radius: 2, border: "accent" }),
-        ui.box({ grow: 1, shrink: true, minW: 0 }, [
-          ui.text("{1}", { size: 12, color: "text-base" }, T("time.alone", { title: l.node.title, time: Text.duration(l.alone) })),
-        ]),
-      ]);
-    }
-
-    function legend() {
-      const entry = (opacity, text) =>
-        ui.row({ gap: 5, align: "center" }, [
-          ui.box({ w: 12, h: 8, radius: 2, fill: "status-success", opacity: opacity }),
-          ui.text("{1}", { size: 11, color: "text-weak", noWrap: true }, text),
-        ]);
-      return ui.row({ w: "full", px: 6, pt: 12, pb: 6, gap: 14, wrap: true }, [entry(0.3, T("time.legend.model")), entry(1, T("time.legend.tools"))]);
-    }
-
-    const build = (item) => (item.kind === "head" ? head(item) : item.kind === "row" ? row(item) : item.kind === "last" ? last(item) : legend());
+    const build = (item) => (item.kind === "head" ? head(item) : row(item));
     if (items.length > 60 && typeof ui.virtualList === "function") {
       return ui.virtualList({
         key: "timeline",
@@ -1385,7 +1348,7 @@ View.new = function (deps) {
         py: 4,
         gap: 1,
         count: items.length,
-        estimatedRowHeight: wide ? 43 : 64,
+        estimatedRowHeight: wide ? 31 : 42,
         version: items.map((item) => item.id).join("|"),
         rowVersions: items.map(version),
         rowKey: (index) => items[index].id,

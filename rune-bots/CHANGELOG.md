@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.4 - 2026-12-24
+
+- **EdgeDock is back where its program is installed:** the setting, the command and the automatic start appear only when `EdgeDock.Bots.v2.exe` is in the Bots data folder. The program is not part of the download, so everyone else sees nothing about it.
+
+## 0.13.3 - 2026-12-24
+
+- **Fix: Voice providers stayed on "Loading call settings…"** in Settings › Bots, and the **Call settings** button of each bot was missing. Rune reports the page as `bots.bots` and the plugin waited for `bots`. Broken since 0.13.0.
+- **EdgeDock is removed for now:** its program does not ship with the plugin, so turning it on only showed an error. The setting, the command and the automatic start are gone; bots and their chats are not affected.
+
+## 0.13.2 - 2026-12-24
+
+- **Lighter voice call page:** the background lights stay still, so the glass panels are no longer blurred again on every frame, and the idle audio spectrum draws at 15 fps.
+
 ## 0.13.1 - 2026-12-22
 
 - **Windows CLI lookup works on any test host:** `defaultCli` builds its `%LOCALAPPDATA%\Programs` paths with Windows path rules whenever it is asked for `win32`, so the voice call unit tests pass on Linux CI too.

@@ -188,22 +188,6 @@ function lastOf(rows, batch) {
   return { node: last.node, from: from, alone: alone };
 }
 
-const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400];
-
-/** Axis marks `[ms since the start]` at round steps, at least `room` points apart. */
-Timeline.ticks = function ticks(span, width, room) {
-  if (!(span > 0) || !(width > 0)) {
-    return [0];
-  }
-  const most = Math.max(1, Math.floor(width / room));
-  const step = (STEPS.find((s) => span / (s * 1000) <= most) ?? Math.ceil(span / 1000 / most)) * 1000;
-  const out = [];
-  for (let t = 0; t <= span; t += step) {
-    out.push(t);
-  }
-  return out;
-};
-
 /**
  * The marks of `spans` inside `[from, to]` on a `width` wide bar, as `[x, w]` in points. A call too short to see is a
  * hairline, and is left out when it would touch the mark before it.

@@ -19,9 +19,9 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 
 | 本仓库目录 | 上游仓库 | 基准提交 |
 | --- | --- | --- |
-| rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `f03e090`（0.8.0） |
-| rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `f0628fd`（0.6.1） |
-| rune-bots | https://github.com/anak1n-twelf/rune-bots | `2954090`（0.13.1） |
+| rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `a2d45ff`（0.8.1） |
+| rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `dcc0e04`（0.7.0） |
+| rune-bots | https://github.com/anak1n-twelf/rune-bots | `173e246`（0.13.4） |
 
 本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放；rune-bots 增加中英文提示词模板选择、隐藏 bot 会话与工作区 Agent 下拉、修复 EdgeDock 开关/启动提示，并应用 `bots-0.12.0-local-fixes` 本地补丁。
 
