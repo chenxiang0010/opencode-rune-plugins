@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     把本仓库的插件装到 Rune。复制安装，装完和仓库无关。
@@ -12,7 +12,7 @@
     给别人装用这个（复制一份过去）。
 
 .PARAMETER Plugins
-    要装的插件，写 id 或目录名，逗号分隔。例如 -Plugins rune-omo,rune-clone
+    要装的插件，写 id 或目录名，逗号分隔。例如 -Plugins rune-omo,rune-new-session
 
 .PARAMETER All
     全部插件。
@@ -52,7 +52,7 @@
     .\install.ps1 -List
 
 .EXAMPLE
-    .\install.ps1 -Uninstall -Plugins rune-clone
+    .\install.ps1 -Uninstall -Plugins rune-new-session
 #>
 [CmdletBinding()]
 param(

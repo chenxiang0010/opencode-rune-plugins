@@ -5,11 +5,10 @@
 | 插件 | 作用 | 来源 |
 | --- | --- | --- |
 | **rune-omo** | 给每个 agent 指定模型和思考档位；按服务器安装/卸载 OMO 插件并改它的选项 | 自研 |
-| **rune-clone** | 在 Rune 里克隆 git 仓库并直接打开为新项目，支持 Windows 和 WSL | 自研 |
 | **rune-go-usage** | 会话统计、Go 额度标签和用量报表 | [anak1n-twelf/opencode-rune-usage](https://github.com/anak1n-twelf/opencode-rune-usage) |
 | **rune-taskgraph** | 把子 agent 层级画成树或卡片图 | [anak1n-twelf/rune-taskgraph](https://github.com/anak1n-twelf/rune-taskgraph) |
 | **rune-wallpaper** | 给窗口铺一层半透明背景图，可换图、调浓淡 | 自研 |
-| **rune-new-session** | 加一个「新建会话到…」命令和快捷键，从所有服务器（含 WSL）的项目列表选目录开新会话 | 自研 |
+| **rune-new-session** | 加一个「新建会话到…」命令和快捷键，从所有服务器（含 WSL）的项目列表选目录开新会话，也能添加新项目或克隆 git 仓库 | 自研 |
 | **rune-bots** | 持久化 bot：连续聊天、头像、定时任务和记忆 | [anak1n-twelf/rune-bots](https://github.com/anak1n-twelf/rune-bots) |
 
 rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
@@ -39,22 +38,19 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 - 服务端半新增：更严格的 agent 权限（只读角色禁用 shell/edit/subagent/question）；`task_status` / `task_reply` / `task_report` 子任务控制；goal 按会话存到 `.omo/goal/<sessionID>.json`（原子写，`/goal-state` 支持 `pause` / `resume` / `clear`）；notepad 读写/裁剪/统计工具；工具循环与搜索路径守卫；项目记忆与 `.omo/rules` / `.claude/rules` 规则注入；85%/95% 上下文阈值提醒与 compaction 上下文保留；后台任务并发队列、循环检测和错误分类提示；`project_diagnostics`（优先 tsc --noEmit，缺失时用 LSP 逐文件聚合兜底）；git 影子检查点；`prompts/<agent>.md` 覆盖 prompt；`fallback_models` 同提供商模型回退；`autoinvoke_skills`、`agent_skills` / `agent_mcps` 和 `disabled_mcps`；同步上游 ulw-plan / ulw-execute 技能，新增 codemap / verification-planning / step-back / simplify 技能。
 - 页头右上角是服务器切换，跟 Rune 的服务器列表同步（含 WSL）。
 
-## rune-clone
-
-Home 视图上方多一行，粘 git 地址就能克隆。也可以 Ctrl+K 输入「克隆仓库」。
-
-- 克隆目标目录按服务器分开：Windows 默认 `D:\code`，WSL 默认 `~/code`，各自记住改过的路径
-- 克隆时有实时进度条（解析 git 的 `--progress` 输出）
-- 可选浅克隆，勾上默认 `--depth 1`，层数可改
-- 克隆完自动注册项目并开一个新会话
-
 ## rune-new-session
 
 **Ctrl+Alt+N**（命令面板里搜「新建会话到」）。
 
 - 从所有服务器（含 WSL）的项目列表里选一个目录，在该目录开新会话。原生 Ctrl+N 只能在「当前项目」和「默认目录」之间二选一，这个插件补上「指定项目」
 - 顶部用下拉框切换服务器，下面只列出当前服务器的项目；项目行做成紧凑的单行（字母图标 + 项目名 + 路径），和 Rune 自带的项目列表风格一致
-- 「添加新项目…」用插件自带的文件夹浏览弹窗（走 `/api/fs/list`）：Windows 本机和 WSL 都在应用内选目录，不再弹系统文件选择器；本机可以逐级「上一级」退到磁盘列表（「此电脑」，列出 C:、D: 等盘符），再进入其他磁盘；支持输入路径跳转、`~` 主目录，选定后登记项目并开新会话
+- 搜索框输入停下约 200ms 自动过滤（防抖），回车立即生效
+- 「添加新项目…」用插件自带的文件夹浏览弹窗（走 `/api/fs/list`）：Windows 本机和 WSL 都在应用内选目录，不再弹系统文件选择器；本机可以逐级「上一级」退到磁盘列表（「此电脑」，列出 C:、D: 等盘符），再进入其他磁盘；路径框输入停下约 400ms 自动跳转，回车立即跳；支持 `~` 主目录，选定后登记项目并开新会话
+- 「克隆仓库…」打开克隆弹窗，服务器沿用新建会话弹窗里当前选中的那个（不再单独选本机还是 WSL）：
+  - 克隆目标目录按服务器分开记住：Windows 默认 `D:\code`，WSL 默认 `~/code`，各自记住改过的路径
+  - 克隆时有实时进度条（解析 git 的 `--progress` 输出）
+  - 可选浅克隆，勾上默认 `--depth 1`，层数可改
+  - 克隆完自动注册项目并开一个新会话；点「取消」或按 Esc 返回新建会话弹窗
 - WSL 发行版即使没在 Rune 里启动（`Servers.List()` 列不出来）也会被枚举出来显示，保证能给它添加项目；启动后还能列出已打开的项目
 - 项目多时弹窗可滚动，搜索框和底部按钮固定
 - 原生新建会话行为不变，只是多一个入口
