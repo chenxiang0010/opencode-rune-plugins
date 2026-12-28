@@ -492,27 +492,61 @@ module.exports = plugin.defineWindow(function (ctx) {
     return { ok: true, models: out };
   }
 
-  // 同时读 agent 和模型列表；任一列表为空（服务端刚启动）就按间隔重读。
+  // 从 /api/config 里读出配置声明的 provider id。
+  // 服务刚启动或 reload 后 /api/model 可能先只返回内置的 opencode 模型，配置里的 provider 还没加载完，
+  // 这时不能把只有一部分的模型列表当成最终结果。
+  async function fetchConfiguredProviderIds(serverKey, directory) {
+    const res = await server.RequestAsync("GET", "/api/config", undefined, requestOptions(serverKey, directory));
+    if (!res.ok) return [];
+    const list = Array.isArray(res.json) ? res.json : (res.json && res.json.data) || [];
+    const ids = [];
+    for (const doc of list) {
+      if (!doc || doc.type !== "document") continue;
+      const info = doc.info || {};
+      const maps = [
+        info.provider && typeof info.provider === "object" ? info.provider : null,
+        info.providers && typeof info.providers === "object" ? info.providers : null,
+      ];
+      for (const map of maps) {
+        if (!map) continue;
+        for (const id of Object.keys(map)) if (ids.indexOf(id) < 0) ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  // 模型列表里是否还缺少配置里声明的 provider（说明模型目录只加载了一部分）
+  function hasMissingModelProvider(modelsRes, providerIds) {
+    if (!modelsRes || !modelsRes.ok || !providerIds || providerIds.length === 0) return false;
+    const have = {};
+    for (const m of modelsRes.models || []) have[m.providerID] = true;
+    return providerIds.some(function (id) { return !have[id]; });
+  }
+
+  // 同时读 agent 和模型列表；任一列表为空（服务端刚启动）或模型列表缺少配置里的 provider
+  // （reload 后 provider 还没加载完）就按间隔重读。
   // stale() 为 true（切了服务器或又发起了新读取）时立刻停下，避免旧请求拖慢或覆盖新服务器。
   async function fetchServerLists(serverKey, stale, directory) {
     async function readBoth() {
-      const [agentsRes, modelsRes] = await Promise.all([
+      const [agentsRes, modelsRes, providerIds] = await Promise.all([
         fetchAgents(serverKey, directory),
         fetchModels(serverKey, directory),
+        fetchConfiguredProviderIds(serverKey, directory),
       ]);
-      return { agentsRes, modelsRes };
+      return { agentsRes, modelsRes, providerIds };
     }
     let result = await readBoth();
     for (let i = 0; i < EMPTY_RETRY_DELAYS.length; i++) {
       if (stale()) return result;
       const ok = result.agentsRes.ok && result.modelsRes.ok;
       const empty = result.agentsRes.agents.length === 0 || result.modelsRes.models.length === 0;
-      if (!ok || !empty) return result;
+      const partial = hasMissingModelProvider(result.modelsRes, result.providerIds);
+      if (!ok || (!empty && !partial)) return result;
       await task.wait(EMPTY_RETRY_DELAYS[i]);
       if (stale()) return result;
       result = await readBoth();
     }
-    return result;
+    return { agentsRes: result.agentsRes, modelsRes: result.modelsRes, partial: hasMissingModelProvider(result.modelsRes, result.providerIds) };
   }
 
   // 把一条 agents.<id> 配置整理成 { model, disabled }；没写的字段保持 undefined，合并时继承低优先级的
@@ -817,7 +851,7 @@ module.exports = plugin.defineWindow(function (ctx) {
     const directory = requestDirectory(env);
 
     // agent 和模型都从这台服务器的 API 拿；服务端刚启动时先返回空列表，会自动重读几次
-    const { agentsRes, modelsRes } = await fetchServerLists(env.serverKey, stale, directory);
+    const { agentsRes, modelsRes, partial } = await fetchServerLists(env.serverKey, stale, directory);
     if (stale()) return;
 
     if (!agentsRes.ok) {
@@ -968,7 +1002,8 @@ module.exports = plugin.defineWindow(function (ctx) {
     state.omo.busy = false;
     state.dirty = false;
     // 模型或 agent 列表仍是空的（服务端还没准备好）就先不缓存，下次切回会重新读
-    if (modelsRes.models.length > 0 && agents.length > 0) {
+    // 模型列表还缺 provider（重试完仍没加载完）时先不缓存，下次切回来重新读
+    if (modelsRes.models.length > 0 && agents.length > 0 && !partial) {
       envCache[cacheKey] = snapshotEnv();
     }
     setMessage(t("msg.loaded", { agents: agents.length, models: modelsRes.models.length }));
