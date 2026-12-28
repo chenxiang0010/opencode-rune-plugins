@@ -7,7 +7,7 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const { probeWsl, probeWindows } = require("./envs");
-const { applyAgentModel, readConfig, writeConfig, reloadConfig, psQuote, resolveProjectPaths, envPath } = require("./config");
+const { applyAgentModel, readConfig, writeConfig, reloadConfig, psQuote, resolveProjectPaths, ensureProjectConfigLinks, envPath } = require("./config");
 const { removePluginEntries } = require("./jsonc");
 const omo = require("./omo");
 
@@ -248,6 +248,8 @@ module.exports = plugin.defineWindow(function (ctx) {
       paths = await resolveProjectPaths(run, env, state.projectDir);
       projectPathCache[key] = paths;
     }
+    // 项目级配置也放到全局目录，读写前先确保 .opencode 下的文件已经是指向全局的链接
+    await ensureProjectConfigLinks(run, env, state.projectDir, [paths.configRel, paths.optionsRel]);
     return Object.assign({}, env, {
       configPath: paths.configPath,
       optionsPath: paths.optionsPath,

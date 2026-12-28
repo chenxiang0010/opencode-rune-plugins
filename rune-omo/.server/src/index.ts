@@ -33,6 +33,7 @@ import { lspTools } from "./lsp-tools"
 import { lookAtTool } from "./look-at"
 import type { PromptFile, SessionLike } from "./sessions"
 import { normalizeSubagentInput } from "./mapping"
+import { ensureProjectOmoDir } from "./project-state"
 import { addLegacySubagentProperties } from "./tool-schema"
 
 const TOOL_NAME = "call_omo_agent"
@@ -262,6 +263,8 @@ function commandPrompt(skill: string, argumentsText: string): string {
 export default {
   id: "rune-omo",
   async setup(ctx) {
+    // 插件加载时先把当前项目的 .omo 切到全局目录链接，后续工具/技能直接用 .omo
+    if (ctx.location?.directory) ensureProjectOmoDir(ctx.location.directory)
     const cleanups: Array<() => Promise<void> | void> = []
     const register = (registration: { dispose: () => Promise<void> | void }) => {
       cleanups.push(() => registration.dispose())
@@ -392,14 +395,17 @@ export default {
 
     // Resolve the project directory for a session, falling back to the plugin location.
     const sessionDirectory = async (sessionID: string): Promise<string> => {
+      let directory = ctx.location.directory
       try {
         const info = (await ctx.session.get({ sessionID })) as unknown as AnyRecord
         const location = info?.location as AnyRecord | undefined
-        if (typeof location?.directory === "string") return location.directory
+        if (typeof location?.directory === "string") directory = location.directory
       } catch {
-        // fall through to the plugin location
+        // 拿不到会话目录时退回插件所在目录
       }
-      return ctx.location.directory
+      // 每次用到目录前都确保 .omo 是指向全局目录的链接（已建好时只做一次 lstat）
+      ensureProjectOmoDir(directory)
+      return directory
     }
 
     const backgroundContext = {

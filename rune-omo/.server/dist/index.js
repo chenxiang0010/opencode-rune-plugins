@@ -1,7 +1,7 @@
 // @bun
 // src/index.ts
-import { existsSync as existsSync25, readFileSync as readFileSync16, statSync as statSync7 } from "fs";
-import { dirname as dirname16, resolve as resolve24 } from "path";
+import { existsSync as existsSync26, readFileSync as readFileSync17, statSync as statSync7 } from "fs";
+import { dirname as dirname17, resolve as resolve25 } from "path";
 import { fileURLToPath as fileURLToPath4 } from "url";
 
 // src/agents.ts
@@ -8426,6 +8426,363 @@ function lookAtTool(ctx) {
   };
 }
 
+// src/project-state.ts
+import {
+  cpSync,
+  existsSync as existsSync25,
+  linkSync,
+  lstatSync as lstatSync6,
+  mkdirSync as mkdirSync5,
+  readFileSync as readFileSync16,
+  readdirSync as readdirSync7,
+  readlinkSync,
+  realpathSync as realpathSync8,
+  renameSync as renameSync5,
+  rmSync as rmSync4,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync as unlinkSync3,
+  writeFileSync as writeFileSync8
+} from "fs";
+import { createHash as createHash2 } from "crypto";
+import { homedir as homedir3 } from "os";
+import { dirname as dirname16, isAbsolute as isAbsolute7, join as join11, relative as relative8, resolve as resolve22 } from "path";
+import { spawnSync as spawnSync4 } from "child_process";
+var PROJECT_CONFIG_FILES = [
+  ".opencode/opencode.jsonc",
+  ".opencode/opencode.json",
+  "opencode.jsonc",
+  "opencode.json"
+];
+var PROJECT_OMO_FILES = [
+  ".opencode/oh-my-opencode.jsonc",
+  ".opencode/oh-my-opencode.json",
+  ".opencode/oh-my-openagent.jsonc",
+  ".opencode/oh-my-openagent.json"
+];
+function stripWindowsPrefix(input) {
+  if (input.startsWith("\\\\?\\UNC\\"))
+    return "\\\\" + input.slice(8);
+  if (input.startsWith("\\\\?\\"))
+    return input.slice(4);
+  if (input.startsWith("\\??\\"))
+    return input.slice(4);
+  return input;
+}
+function canonicalPath2(input) {
+  let value = input;
+  try {
+    value = realpathSync8.native(input);
+  } catch {
+    value = resolve22(input);
+  }
+  const normalized = resolve22(stripWindowsPrefix(value));
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+function opencodeDataRoot() {
+  const xdg = process.env.XDG_DATA_HOME?.trim();
+  const base = xdg ? resolve22(xdg) : join11(homedir3(), ".local", "share");
+  return join11(base, "opencode");
+}
+function globalOmoRoot() {
+  return join11(opencodeDataRoot(), "omo");
+}
+function projectDirKey(directory, real) {
+  let pathValue = resolve22(directory);
+  if (real) {
+    try {
+      pathValue = realpathSync8.native(directory);
+    } catch {}
+  }
+  const normalizedRaw = (real ? pathValue : pathValue.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = process.platform === "win32" ? normalizedRaw.toLowerCase() : normalizedRaw;
+  const hash = createHash2("sha256").update(normalized).digest("hex").slice(0, 12);
+  const name = normalized.split("/").pop() || "project";
+  const slug = name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "project";
+  return slug + "-" + hash;
+}
+function projectOmoGlobalDir(directory) {
+  return join11(globalOmoRoot(), projectDirKey(directory, true));
+}
+function projectConfigGlobalDir(directory) {
+  return join11(opencodeDataRoot(), "project-config", projectDirKey(directory, true));
+}
+function isGitTracked(directory, rel) {
+  const result = spawnSync4("git", ["-C", directory, "ls-files", "--error-unmatch", "--", rel], {
+    windowsHide: true,
+    timeout: 3000
+  });
+  return result.status === 0;
+}
+function linkTargetOf(linkPath) {
+  try {
+    const raw = stripWindowsPrefix(readlinkSync(linkPath));
+    const full = isAbsolute7(raw) ? raw : resolve22(dirname16(linkPath), raw);
+    return canonicalPath2(full);
+  } catch {
+    return null;
+  }
+}
+function lstatSafe(pathValue) {
+  try {
+    return lstatSync6(pathValue);
+  } catch {
+    return null;
+  }
+}
+function mergeCopy(src, dest) {
+  const info = lstatSync6(src);
+  if (info.isDirectory()) {
+    mkdirSync5(dest, { recursive: true });
+    for (const entry of readdirSync7(src))
+      mergeCopy(join11(src, entry), join11(dest, entry));
+    return;
+  }
+  if (existsSync25(dest))
+    return;
+  mkdirSync5(dirname16(dest), { recursive: true });
+  cpSync(src, dest, { recursive: false, force: false, errorOnExist: false });
+}
+function removeLinkOnly(linkPath) {
+  try {
+    unlinkSync3(linkPath);
+  } catch {
+    rmdirSync(linkPath);
+  }
+}
+function createDirLink(target, linkPath) {
+  if (process.platform === "win32") {
+    try {
+      symlinkSync(target, linkPath, "junction");
+      return;
+    } catch (error) {
+      try {
+        symlinkSync(target, linkPath, "dir");
+        return;
+      } catch {
+        throw error;
+      }
+    }
+  }
+  symlinkSync(target, linkPath, "dir");
+}
+function createFileLink(target, linkPath) {
+  try {
+    if (process.platform === "win32")
+      symlinkSync(target, linkPath, "file");
+    else
+      symlinkSync(target, linkPath, "file");
+    return;
+  } catch (error) {
+    try {
+      linkSync(target, linkPath);
+      return;
+    } catch {
+      throw error;
+    }
+  }
+}
+function migrateDirectory(linkPath, target) {
+  const backup = linkPath + ".migrating-" + process.pid + "-" + Date.now();
+  for (const entry of readdirSync7(linkPath))
+    mergeCopy(join11(linkPath, entry), join11(target, entry));
+  for (const entry of readdirSync7(linkPath)) {
+    if (!existsSync25(join11(target, entry)))
+      return false;
+  }
+  renameSync5(linkPath, backup);
+  try {
+    createDirLink(target, linkPath);
+  } catch (error) {
+    renameSync5(backup, linkPath);
+    throw error;
+  }
+  try {
+    rmSync4(backup, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {}
+  return true;
+}
+function ensureFileLink(sourcePath, targetPath, createIfMissing) {
+  mkdirSync5(dirname16(targetPath), { recursive: true });
+  let info = lstatSafe(sourcePath);
+  if (info?.isSymbolicLink()) {
+    const current = linkTargetOf(sourcePath);
+    if (current && current === canonicalPath2(targetPath)) {
+      if (!existsSync25(targetPath)) {
+        writeFileSync8(targetPath, `{}
+`, "utf8");
+      }
+      return true;
+    }
+    if (!existsSync25(targetPath)) {
+      try {
+        const oldTarget = realpathSync8.native(sourcePath);
+        if (existsSync25(oldTarget))
+          writeFileSync8(targetPath, readFileSync16(oldTarget));
+      } catch {}
+    }
+    removeLinkOnly(sourcePath);
+    info = null;
+  } else if (info?.isDirectory()) {
+    return false;
+  } else if (info) {
+    if (!existsSync25(targetPath)) {
+      writeFileSync8(targetPath, readFileSync16(sourcePath));
+    }
+  } else if (!createIfMissing) {
+    return false;
+  }
+  if (!existsSync25(targetPath)) {
+    writeFileSync8(targetPath, `{}
+`, "utf8");
+  }
+  mkdirSync5(dirname16(sourcePath), { recursive: true });
+  let backup = null;
+  if (info) {
+    backup = sourcePath + ".migrating-" + process.pid + "-" + Date.now();
+    renameSync5(sourcePath, backup);
+  }
+  try {
+    createFileLink(targetPath, sourcePath);
+  } catch (error) {
+    if (backup)
+      renameSync5(backup, sourcePath);
+    throw error;
+  }
+  if (backup) {
+    try {
+      rmSync4(backup, { force: true });
+    } catch {}
+  }
+  return true;
+}
+function findGitRoot(start) {
+  let current = resolve22(start);
+  while (true) {
+    if (existsSync25(join11(current, ".git")))
+      return current;
+    const parent = dirname16(current);
+    if (parent === current)
+      return null;
+    current = parent;
+  }
+}
+function resolveGitDir(root) {
+  const dotGit = join11(root, ".git");
+  const info = lstatSafe(dotGit);
+  if (!info || info.isDirectory())
+    return dotGit;
+  try {
+    const text = readFileSync16(dotGit, "utf8");
+    const match = /^gitdir:\s*(.+)$/m.exec(text);
+    if (match)
+      return resolve22(root, match[1].trim());
+  } catch {}
+  return dotGit;
+}
+function ensureGitExcludeEntries(directory, entries) {
+  const root = findGitRoot(directory);
+  if (!root)
+    return;
+  try {
+    const projectRel = relative8(root, resolve22(directory)).replace(/\\/g, "/");
+    const patterns = [];
+    for (const entry of entries) {
+      const clean = String(entry || "").replace(/^\/+/, "");
+      if (!clean)
+        continue;
+      const value = projectRel ? projectRel + "/" + clean : clean;
+      if (patterns.indexOf(value) < 0)
+        patterns.push(value);
+    }
+    if (!patterns.length)
+      return;
+    const excludeFile = join11(resolveGitDir(root), "info", "exclude");
+    mkdirSync5(dirname16(excludeFile), { recursive: true });
+    let text = "";
+    try {
+      text = readFileSync16(excludeFile, "utf8");
+    } catch {}
+    const existing = new Set(text.split(/\r?\n/).map((line) => line.trim()));
+    const missing = patterns.filter((entry) => !existing.has(entry));
+    if (!missing.length)
+      return;
+    const eol = text.includes(`\r
+`) ? `\r
+` : `
+`;
+    if (text.length > 0 && !text.endsWith(`
+`) && !text.endsWith("\r"))
+      text += eol;
+    text += missing.join(eol) + eol;
+    writeFileSync8(excludeFile, text, "utf8");
+  } catch (error) {
+    console.warn("[rune-omo] \u5199\u5165 git exclude \u5931\u8D25:", error instanceof Error ? error.message : String(error));
+  }
+}
+function ensureExistingProjectConfigLinks(directory) {
+  const linked = [];
+  for (const candidates of [PROJECT_CONFIG_FILES, PROJECT_OMO_FILES]) {
+    for (const rel of candidates) {
+      const source = join11(directory, rel);
+      const info = lstatSafe(source);
+      if (!info)
+        continue;
+      if (info.isDirectory())
+        break;
+      if (isGitTracked(directory, rel))
+        break;
+      try {
+        const target = join11(projectConfigGlobalDir(directory), rel);
+        if (ensureFileLink(source, target, false))
+          linked.push(rel);
+      } catch (error) {
+        console.warn("[rune-omo] \u9879\u76EE\u914D\u7F6E\u94FE\u63A5\u5931\u8D25 " + rel + ":", error instanceof Error ? error.message : String(error));
+      }
+      break;
+    }
+  }
+  if (linked.length)
+    ensureGitExcludeEntries(directory, linked);
+}
+function ensureProjectOmoDir(directory) {
+  try {
+    if (!directory || !existsSync25(directory))
+      return;
+    const linkPath = join11(directory, ".omo");
+    const target = projectOmoGlobalDir(directory);
+    mkdirSync5(target, { recursive: true });
+    writeFileSync8(join11(target, ".gitignore"), `*
+`, "utf8");
+    const info = lstatSafe(linkPath);
+    let done = false;
+    if (info?.isSymbolicLink()) {
+      const current = linkTargetOf(linkPath);
+      if (current && current === canonicalPath2(target)) {
+        done = true;
+      } else {
+        removeLinkOnly(linkPath);
+      }
+    } else if (info?.isDirectory()) {
+      migrateDirectory(linkPath, target);
+      done = true;
+    } else if (info) {
+      renameSync5(linkPath, linkPath + ".bak-" + Date.now());
+    }
+    if (!done)
+      createDirLink(target, linkPath);
+    ensureGitExcludeEntries(directory, [".omo"]);
+  } catch (error) {
+    console.warn("[rune-omo] \u51C6\u5907\u9879\u76EE .omo \u94FE\u63A5\u5931\u8D25:", error instanceof Error ? error.message : String(error));
+  }
+  try {
+    if (directory && existsSync25(directory))
+      ensureExistingProjectConfigLinks(directory);
+  } catch (error) {
+    console.warn("[rune-omo] \u51C6\u5907\u9879\u76EE\u914D\u7F6E\u94FE\u63A5\u5931\u8D25:", error instanceof Error ? error.message : String(error));
+  }
+}
+
 // node_modules/effect/dist/Pipeable.js
 var pipeArguments = (self, args) => {
   switch (args.length) {
@@ -11101,11 +11458,11 @@ var getCode = (charCode) => {
 };
 
 // node_modules/effect/dist/internal/schema/annotations.js
-function resolve22(ast) {
+function resolve23(ast) {
   return ast.checks ? ast.checks[ast.checks.length - 1].annotations : ast.annotations;
 }
 function resolveAt(key) {
-  return (ast) => resolve22(ast)?.[key];
+  return (ast) => resolve23(ast)?.[key];
 }
 var STRUCTURAL_ANNOTATION_KEY = "~structural";
 var IDENTIFIER_FALLBACK_KEY = "~identifier";
@@ -13156,8 +13513,8 @@ var invalid = /* @__PURE__ */ Symbol();
 var cache = /* @__PURE__ */ new WeakMap;
 var compiler;
 var compilerAdaptersEnabled = false;
-var decodeChild = (ast) => compilerAdaptersEnabled ? lazyParser(resolve23, ast, "parser") : resolve23(ast).parser;
-var makeChild = (ast) => compilerAdaptersEnabled ? lazyParser(resolve23, ast, "makeEffect") : resolve23(ast).makeEffect;
+var decodeChild = (ast) => compilerAdaptersEnabled ? lazyParser(resolve24, ast, "parser") : resolve24(ast).parser;
+var makeChild = (ast) => compilerAdaptersEnabled ? lazyParser(resolve24, ast, "makeEffect") : resolve24(ast).makeEffect;
 var makeField = (ast) => compileField(ast, makeChild);
 
 class InterpretedEntry {
@@ -13244,11 +13601,11 @@ function lazyParser(resolve, ast, operation) {
   let parser;
   return (input, options) => (parser ??= entry[operation])(input, options);
 }
-function resolve23(ast) {
+function resolve24(ast) {
   const cached = cache.get(ast);
   if (cached !== undefined)
     return cached;
-  const entry = compiler === undefined ? new InterpretedEntry(ast) : new CompilerEntry(ast, compiler(ast, resolve23), resolve23);
+  const entry = compiler === undefined ? new InterpretedEntry(ast) : new CompilerEntry(ast, compiler(ast, resolve24), resolve24);
   cache.set(ast, entry);
   return entry;
 }
@@ -13326,7 +13683,7 @@ function throwConstructorDefect(error) {
 }
 function makeConstructorSync(ast) {
   let entry;
-  return (input, options) => constructSync(entry ??= resolve23(ast), input, options);
+  return (input, options) => constructSync(entry ??= resolve24(ast), input, options);
 }
 function constructSync(entry, input, options) {
   const parseOptions = options?.disableChecks ? options.parseOptions ? {
@@ -13348,7 +13705,7 @@ function constructSync(entry, input, options) {
   }
   return runSync2(parserResult(entry.makeEffect(input, parseOptions), input), constructorDefectMessage);
 }
-var constructorCompiler = (ast) => resolve23(ast).makeEffect;
+var constructorCompiler = (ast) => resolve24(ast).makeEffect;
 
 // node_modules/effect/dist/internal/schema/make.js
 var TypeId7 = "~effect/Schema/Schema";
@@ -15053,21 +15410,21 @@ function promptDirectivesFor(options, agentId) {
   return out;
 }
 function optionsFilePath() {
-  return resolve24(dirname16(fileURLToPath4(import.meta.url)), "..", "options.json");
+  return resolve25(dirname17(fileURLToPath4(import.meta.url)), "..", "options.json");
 }
 function projectOptionsCandidates(directory) {
   return [
-    resolve24(directory, ".opencode", "oh-my-opencode.jsonc"),
-    resolve24(directory, ".opencode", "oh-my-opencode.json"),
-    resolve24(directory, ".opencode", "oh-my-openagent.jsonc"),
-    resolve24(directory, ".opencode", "oh-my-openagent.json")
+    resolve25(directory, ".opencode", "oh-my-opencode.jsonc"),
+    resolve25(directory, ".opencode", "oh-my-opencode.json"),
+    resolve25(directory, ".opencode", "oh-my-openagent.jsonc"),
+    resolve25(directory, ".opencode", "oh-my-openagent.json")
   ];
 }
 function projectOptionsFilePath(directory) {
   if (!directory)
     return "";
   for (const file of projectOptionsCandidates(directory)) {
-    if (existsSync25(file))
+    if (existsSync26(file))
       return file;
   }
   return "";
@@ -15126,9 +15483,9 @@ function parseJsonc(text) {
 }
 function readOptionsFile(file) {
   try {
-    if (!file || !existsSync25(file))
+    if (!file || !existsSync26(file))
       return {};
-    const parsed = parseJsonc(readFileSync16(file, "utf8"));
+    const parsed = parseJsonc(readFileSync17(file, "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
       return parsed;
   } catch {}
@@ -15157,7 +15514,7 @@ async function listedRoots(ctx) {
     const data = listed?.data ?? listed;
     if (!Array.isArray(data))
       return [];
-    return data.filter((entry) => entry?.id === "rune-omo" && entry?.source?.type === "local").map((entry) => entry.source.path).filter((path) => typeof path === "string").flatMap((path) => path.endsWith(".ts") || path.endsWith(".js") ? [dirname16(path), resolve24(dirname16(path), "..")] : [path]);
+    return data.filter((entry) => entry?.id === "rune-omo" && entry?.source?.type === "local").map((entry) => entry.source.path).filter((path) => typeof path === "string").flatMap((path) => path.endsWith(".ts") || path.endsWith(".js") ? [dirname17(path), resolve25(dirname17(path), "..")] : [path]);
   } catch {
     return [];
   }
@@ -15172,6 +15529,8 @@ User arguments: ${args}` : head;
 var index_default = {
   id: "rune-omo",
   async setup(ctx) {
+    if (ctx.location?.directory)
+      ensureProjectOmoDir(ctx.location.directory);
     const cleanups = [];
     const register = (registration) => {
       cleanups.push(() => registration.dispose());
@@ -15196,14 +15555,14 @@ var index_default = {
         const state = agentStateFor(options);
         const bundled = options.agents === false ? [] : selectAgents(agentAssets, state.disabled).map((agent) => {
           let system = agent.system;
-          const override = resolve24(root, "prompts", agent.id + ".md");
-          const append = resolve24(root, "prompts", agent.id + ".append.md");
-          if (existsSync25(override))
-            system = readFileSync16(override, "utf8");
-          if (existsSync25(append))
+          const override = resolve25(root, "prompts", agent.id + ".md");
+          const append = resolve25(root, "prompts", agent.id + ".append.md");
+          if (existsSync26(override))
+            system = readFileSync17(override, "utf8");
+          if (existsSync26(append))
             system = system + `
 
-` + readFileSync16(append, "utf8");
+` + readFileSync17(append, "utf8");
           system += promptDirectivesFor(options, agent.id);
           return { ...agent, system };
         });
@@ -15227,20 +15586,20 @@ var index_default = {
         for (const currentAgent of existing) {
           if (bundledIDs.has(currentAgent.id))
             continue;
-          const override = resolve24(root, "prompts", currentAgent.id + ".md");
-          const append = resolve24(root, "prompts", currentAgent.id + ".append.md");
-          const hasOverride = existsSync25(override);
-          const hasAppend = existsSync25(append);
+          const override = resolve25(root, "prompts", currentAgent.id + ".md");
+          const append = resolve25(root, "prompts", currentAgent.id + ".append.md");
+          const hasOverride = existsSync26(override);
+          const hasAppend = existsSync26(append);
           const directives = promptDirectivesFor(options, currentAgent.id);
           if (!hasOverride && !hasAppend && !directives)
             continue;
           editor.update(currentAgent.id, (current) => {
             if (hasOverride)
-              current.system = readFileSync16(override, "utf8");
+              current.system = readFileSync17(override, "utf8");
             if (hasAppend)
               current.system = (current.system ?? "") + `
 
-` + readFileSync16(append, "utf8");
+` + readFileSync17(append, "utf8");
             if (directives)
               current.system = (current.system ?? "") + directives;
           });
@@ -15285,13 +15644,15 @@ var index_default = {
     };
     const createChild = (input) => ctx.session.create(input);
     const sessionDirectory = async (sessionID) => {
+      let directory = ctx.location.directory;
       try {
         const info = await ctx.session.get({ sessionID });
         const location = info?.location;
         if (typeof location?.directory === "string")
-          return location.directory;
+          directory = location.directory;
       } catch {}
-      return ctx.location.directory;
+      ensureProjectOmoDir(directory);
+      return directory;
     };
     const backgroundContext = {
       session: p2Session,

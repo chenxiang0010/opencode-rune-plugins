@@ -161,6 +161,23 @@ Notepad guard: the `execute.before` hook refuses the `write` tool for
 `.omo/notepads/...` and `.sisyphus/notepads/...`. Append with `edit` or a shell `>>`
 instead.
 
+Project state directory: the plugin keeps `.omo` out of the project files by making
+`<project>/.omo` a directory link (a Windows junction, or a symlink elsewhere) to
+`~/.local/share/opencode/omo/<slug>-<hash>` (or `$XDG_DATA_HOME/opencode/omo/...`).
+The global `.omo` directory carries its own `.gitignore` with `*` (so the Windows junction is ignored automatically), and `.omo` is also added to the repo-local `.git/info/exclude`; the project `.gitignore` is never modified.
+Switching branches leaves the link and its data alone, and deleting the link only
+disconnects it while the global data remains. Existing real `.omo` directories are
+copied into the global store and replaced by the link the first time they are used.
+
+Project-level config files (`opencode.jsonc` / `.opencode/oh-my-opencode.jsonc` and
+their json/openagent variants) get the same treatment: the plugin copies existing
+files into `~/.local/share/opencode/project-config/<slug>-<hash>/` (mirroring the
+relative path), replaces them with symlinks, and adds those relative paths to the
+repo-local `.git/info/exclude` (never the tracked `.gitignore`). The GUI settings
+page does the same before reading or saving project-scope settings, so branch
+switches cannot swap the configured models. Config files already tracked by git
+are left untouched and not excluded.
+
 ### 7. Goal state
 
 OpenCode V2 already ships a native `/goal` command: `keep working until an objective is met
@@ -236,6 +253,7 @@ src/look-at.ts        look_at tool: attachments, prompt, child session
 src/background.ts     background_task, background_output, background_cancel
 src/boulder.ts        boulder state, plan progress, notepad guard
 src/goal.ts           goal state: one open goal per session, persisted in .omo/goal.json
+src/project-state.ts  project .omo -> global directory link + local git exclude entry
 src/index.ts          the plugin
 test/mapping.test.ts    argument mapping tests
 test/assets.test.ts     bundled asset tests
