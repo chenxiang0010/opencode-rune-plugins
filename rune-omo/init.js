@@ -12,6 +12,8 @@ const { removePluginEntries } = require("./jsonc");
 const omo = require("./omo");
 
 const PAGE_ID = "agent-models";
+// 右侧标签里的设置面板 id（跟设置页共用同一套页面）
+const PANEL_ID = "settings";
 const PLUGIN_ID = "rune-omo";
 // 刚启动的服务器（尤其 WSL）读 /api/agent 和 /api/model 可能先返回 200 空列表，
 // 过一会儿才有数据。拿到空列表时按这些间隔（秒）自动重读，避免把空结果当成最终状态。
@@ -82,6 +84,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   const layout = ctx.GetService("Layout");
   const dialog = ctx.GetService("Dialog");
   const i18n = ctx.GetService("I18n");
+  const sessions = ctx.GetService("Sessions");
 
   // 取当前界面语言的文案。key 缺失时 I18n.T 会回退到 locales/en.json，再不行返回 key 本身
   function t(key, args) {
@@ -143,6 +146,30 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 当前选中的服务器环境
   function currentEnv() {
     return state.envs.find(function (e) { return e.key === state.current; }) || null;
+  }
+
+  // 面板打开或切到别的会话时，服务器跟着会话走（面板只改全局配置）
+  function focusPanel(props) {
+    if (!props) return;
+    let serverKey = "";
+    try {
+      const sess = props.sessionId && sessions.Get ? sessions.Get(props.sessionId) : null;
+      if (sess && sess.serverId) serverKey = sess.serverId;
+    } catch (e) {}
+    if (!serverKey || serverKey === state.current) return;
+    if (!state.envs.some(function (e) { return e.key === serverKey; })) return;
+    state.current = serverKey;
+    touch();
+    loadEnv(serverKey);
+  }
+
+  // 右侧标签的面板渲染：铺满整栏，内容跟设置页共用 page()
+  function panelPage(view) {
+    return ui.col({ key: "omo-panel", w: "full", h: "full" }, [
+      ui.col({ key: "omo-panel-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [
+        ui.col({ key: "omo-panel-body", w: "full", pad: 12 }, [page(view)]),
+      ]),
+    ]);
   }
 
   // 把选项文件内容整理成固定形状，缺省值都算开启
@@ -1738,6 +1765,19 @@ module.exports = plugin.defineWindow(function (ctx) {
     },
   }));
 
+    // 右侧标签里的设置面板：只改全局配置，服务器跟会话走
+    track(ctx.AddPanel({
+      id: PANEL_ID,
+      title: t("panel.title"),
+      description: t("panel.description"),
+      icon: "settings",
+      order: 70,
+      width: 520,
+      mobile: { title: t("panel.title"), order: 70, kind: "drawer", icon: "settings" },
+      render: function (view) { return panelPage(view); },
+      onFocus: function (props) { focusPanel(props); },
+    }));
+
     track(ctx.AddCommand({
     id: "open",
     title: t("command.open"),
@@ -1745,6 +1785,13 @@ module.exports = plugin.defineWindow(function (ctx) {
     run: function () { layoutOpen(); },
   }));
 
+    track(ctx.AddCommand({
+      id: "open-panel",
+      title: t("command.openPanel"),
+      group: t("group.models"),
+      requiresSession: true,
+      run: function () { layout.OpenPanel(PANEL_ID); },
+    }));
   }
 
   registerAll();

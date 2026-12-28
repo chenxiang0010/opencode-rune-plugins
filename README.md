@@ -27,7 +27,7 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 
 ## rune-omo
 
-**设置 → OMO**，或 Ctrl+K 输入「OMO 设置」。只编辑全局配置，不跟项目走。
+**设置 → OMO**，或 Ctrl+K 输入「OMO 设置」。只编辑全局配置，不跟项目走；设置页上没有作用域切换，也没有在右侧标签打开的按钮。右侧标签的「OMO 设置」面板仍保留（Ctrl+K 输入「在右侧标签打开 OMO 设置」，或在会话标签栏打开），内容同样只改全局配置。
 
 - 顶部是 OMO 插件安装区：选一台服务器，点「安装到服务器」会把插件目录里的 `.server/` 复制到这台服务器的 `~/.config/opencode/plugins/rune-omo/`，并清掉 `opencode.jsonc` 里旧的 git omo-compat 条目；点「卸载」删掉这个目录。OpenCode v2 会自动扫描 `plugins/` 目录加载，无需再往 `plugins` 配置数组里写条目。本机走 PowerShell，WSL 走 `wsl.exe`，远程服务器只读。
 - 装好后可以改 OMO 选项：`agents`（全部 11 个自带 agent）、`builtin_agents`（保留自带 build/plan）、LSP 代码工具（给模型提供诊断、跳转定义、查找引用、符号、重命名和格式化；在服务进程内共享 LSP 管理器，不再每个会话各起一个 MCP 进程，不用可以关掉）和逐个 agent 开关；支持「完整（11）/ 日常（7）/ 极简（4）」三组预设一键切换；还有 9 个旧版 category 到 agent 的映射下拉。选项写在服务器插件目录下的 `options.json`，保存后自动重载配置。
