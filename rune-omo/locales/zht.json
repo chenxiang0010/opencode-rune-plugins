@@ -98,5 +98,6 @@
   "omo.lspDesc": "給模型提供診斷、跳轉定義、尋找參考、符號、重新命名和格式化等程式碼工具；在服務程序內共用一個 LSP 管理器，不會每個會話各起一個 MCP 程序，不用可以關掉。",
   "panel.title": "OMO 設定",
   "panel.description": "在右側分頁裡編輯 agent 模型和 OMO 選項",
-  "command.openPanel": "在右側分頁開啟 OMO 設定"
+  "command.openPanel": "在右側分頁開啟 OMO 設定",
+  "scope.needProject": "先選擇一個專案"
 }
