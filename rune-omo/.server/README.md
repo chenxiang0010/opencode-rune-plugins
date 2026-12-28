@@ -173,10 +173,10 @@ Project-level config files (`opencode.jsonc` / `.opencode/oh-my-opencode.jsonc` 
 their json/openagent variants) get the same treatment: the plugin copies existing
 files into `~/.local/share/opencode/project-config/<slug>-<hash>/` (mirroring the
 relative path), replaces them with symlinks, and adds those relative paths to the
-repo-local `.git/info/exclude` (never the tracked `.gitignore`). The GUI settings
-page does the same before reading or saving project-scope settings, so branch
-switches cannot swap the configured models. Config files already tracked by git
-are left untouched and not excluded.
+repo-local `.git/info/exclude` (never the tracked `.gitignore`). Existing project
+config files are still read and merged as project overrides, and branch switches
+cannot swap the configured models. Config files already tracked by git are left
+untouched and not excluded. The GUI settings page edits global settings only.
 
 ### 7. Goal state
 
@@ -253,7 +253,7 @@ src/look-at.ts        look_at tool: attachments, prompt, child session
 src/background.ts     background_task, background_output, background_cancel
 src/boulder.ts        boulder state, plan progress, notepad guard
 src/goal.ts           goal state: one open goal per session, persisted in .omo/goal.json
-src/project-state.ts  project .omo -> global directory link + local git exclude entry
+src/project-state.ts  project .omo / config -> global link + local git exclude
 src/index.ts          the plugin
 test/mapping.test.ts    argument mapping tests
 test/assets.test.ts     bundled asset tests
