@@ -408,7 +408,15 @@ function removeWholeAgent(text, entry, agentsStart, agentsEnd) {
   // 从行首开始删，避免留下一行纯空白
   const lineStart = text.lastIndexOf("\n", s) + 1;
   if (/^[ \t]*$/.test(text.slice(lineStart, s))) s = lineStart;
-  return { text: text.slice(0, s) + text.slice(e), ok: true, action: "removed-agent" };
+  const next = text.slice(0, s) + text.slice(e);
+  // agents 里一个 agent 都不剩了，就把整个 agents 成员也删掉，别留下空的 "agents": {}
+  const ag = findTopLevel(next, "agents");
+  if (ag && next.slice(ag.valueStart + 1, ag.valueEnd - 1).replace(/[\s,]/g, "").length === 0) {
+    const topStart = skipTrivia(next, 0, next.length);
+    const topEnd = matchBracket(next, topStart, next.length);
+    return removeWholeAgent(next, ag, topStart, topEnd);
+  }
+  return { text: next, ok: true, action: "removed-agent" };
 }
 
 // 只删一个键，顺带处理逗号和行首空白

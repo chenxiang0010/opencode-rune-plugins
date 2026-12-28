@@ -99,5 +99,9 @@
   "panel.title": "OMO 设置",
   "panel.description": "在右侧标签里编辑 agent 模型和 OMO 选项",
   "command.openPanel": "在右侧标签打开 OMO 设置",
-  "scope.needProject": "先选择一个项目"
+  "scope.needProject": "先选择一个项目",
+  "action.resetDefault": "恢复默认",
+  "msg.resetting": "正在恢复默认…",
+  "toast.defaultsRestored": "已恢复默认",
+  "toast.defaultsRestoredDesc": "已重置 {{count}} 个 agent 的模型"
 }

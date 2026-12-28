@@ -33,6 +33,7 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 - 装好后可以改 OMO 选项：`agents`（全部 11 个自带 agent）、`builtin_agents`（保留自带 build/plan）、LSP 代码工具（给模型提供诊断、跳转定义、查找引用、符号、重命名和格式化；在服务进程内共享 LSP 管理器，不再每个会话各起一个 MCP 进程，不用可以关掉）和逐个 agent 开关；支持「完整（11）/ 日常（7）/ 极简（4）」三组预设一键切换；还有 9 个旧版 category 到 agent 的映射下拉。选项写在服务器插件目录下的 `options.json`，保存后自动重载配置。
 - OMO 的 11 个 agent 直接在「OMO agent」那组里改：每行有模型按钮、思考档位下拉（兼容读取 `reasoning` / `reasoningEffort`）和启用开关。
 - 下面的「Built In Agent」组列出 OpenCode 默认 agent（General、Build、Compaction、Plan、Summary、Title，未装 OMO 时还有 Explore），渲染方式和 OMO 行一样，每行也有模型、档位和启用开关；关闭会写 `agents.<id>.disabled: true`。改动写回 `opencode.jsonc`，保存后自动重载配置。
+- 底部的「恢复默认」按钮：设置页（全局）和右侧面板（项目）行为一致，都会删掉当前作用域配置里各 agent 的 `model` 覆盖，把模型改回「与会话相同」；全局只改全局 opencode.jsonc，项目只改项目级 opencode.jsonc。项目配置默认仍是空的，不点按钮就继续合并全局。
 - 每个服务器的数据会缓存，切回同一台服务器时直接使用缓存；快速连续切换时旧请求的返回会被丢弃。
 - 只用内置 agent 也能用：关掉 OMO 总开关后，工具、技能、hooks、goal、项目记忆、规则、检查点等继续工作；category 映射和显式写出的 OMO agent 名（oracle、librarian 等）会自动回退到内置 `general`，上下文会提示模型忽略技能里的 OMO 角色名；`prompts/<agent>.md` 覆盖和 `agent_skills` / `agent_mcps` 指令也支持内置 agent。
 - 项目级 `.omo` 目录改成指向全局目录的链接：内容实际存在 `~/.local/share/opencode/omo/<项目名>-<路径哈希>/`，项目里只留 `.omo` 链接（Windows 用 junction，不需要管理员权限，其他系统用软连接）。全局 `.omo` 目录里自带 `.gitignore`（内容 `*`），Windows 下目录链接会被 git 自动忽略；同时把 `.omo` 写进仓库本地的 `.git/info/exclude`，不改项目里的 `.gitignore`。切换分支不影响状态，删掉 `.omo` 只断开链接、全局数据还在；旧项目里已有的实体 `.omo` 目录会在首次使用时自动迁移过去。

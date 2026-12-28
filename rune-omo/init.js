@@ -7,7 +7,7 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const { probeWsl, probeWindows } = require("./envs");
-const { applyAgentModel, readConfig, writeConfig, reloadConfig, psQuote, resolveProjectPaths, ensureProjectConfigLinks, envPath } = require("./config");
+const { applyAgentModel, applyAgentModels, readConfig, writeConfig, reloadConfig, psQuote, resolveProjectPaths, ensureProjectConfigLinks, envPath } = require("./config");
 const { removePluginEntries } = require("./jsonc");
 const omo = require("./omo");
 
@@ -531,7 +531,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 注意 /api/config 返回的是顶层数组，不是 { data: [...] }。
   // 文档按优先级从低到高返回（全局 → 项目根 → .opencode），逐份合并，后者覆盖前者。
   // 每个 agent 的值是 { model: {providerID, model, variant} }，多包了一层 model。
-  // 返回 { [id]: { model, disabled } }，拿不到就 null。
+  // 返回 { agents: { [id]: { model, disabled } } }，拿不到就 null；
   async function fetchConfig(serverKey, directory) {
     const res = await server.RequestAsync("GET", "/api/config", undefined, requestOptions(serverKey, directory));
     if (!res.ok) return null;
@@ -557,7 +557,7 @@ module.exports = plugin.defineWindow(function (ctx) {
         any = true;
       }
     }
-    return any ? out : null;
+    return any ? { agents: out } : null;
   }
 
   // ---------- 环境（服务器） ----------
@@ -850,7 +850,9 @@ module.exports = plugin.defineWindow(function (ctx) {
 
     const cfg = await fetchConfig(env.serverKey, directory);
     if (stale()) return;
-    if (cfg) fromConfig = cfg;
+    if (cfg) {
+      fromConfig = cfg.agents;
+    }
 
     if (!fromConfig && env.writable && scoped.configPath) {
       const read = await readConfig(run, scoped);
@@ -1303,6 +1305,81 @@ module.exports = plugin.defineWindow(function (ctx) {
     });
   }
 
+  // 把当前作用域的 agent 模型恢复默认：删掉当前配置文件里对应的 model 覆盖，
+  // 也就是改回「与会话相同」。项目级和全局的行为一致，只改当前作用域那一份配置。
+  async function resetDefaults() {
+    if (state.busy) return;
+    const env = currentEnv();
+    if (!env) return;
+    if (!env.writable) {
+      setMessage(t("msg.readOnlyServer"), true);
+      return;
+    }
+    if (state.scope === "project" && !state.projectDir) {
+      setMessage(t("scope.needProject"), true);
+      return;
+    }
+
+    state.busy = true;
+    setMessage(t("msg.resetting"));
+    touch();
+
+    const scoped = await scopedEnvFor(env);
+    const edits = [];
+    for (const a of state.agents) {
+      // 只处理当前有模型值的 agent，没设模型的本来就是「与会话相同」
+      const had = !!state.original[a.id] || !!state.picks[a.id];
+      if (!had) continue;
+      edits.push({ id: a.id, model: INHERIT });
+    }
+
+    const r = edits.length ? await applyAgentModels(run, scoped, edits) : { ok: true, changed: 0, changedIds: [] };
+    state.busy = false;
+    if (!r.ok) {
+      const msg = errText(r.error) || t("err.writeFailed");
+      setMessage(msg, true);
+      toast.Show({ title: t("toast.saveFailed"), description: msg, variant: "error" });
+      return;
+    }
+    if (!r.changed) {
+      setMessage(t("toast.noChanges"));
+      toast.Show({ title: t("toast.noChanges") });
+      return;
+    }
+
+    const rr = await reloadConfig(run, env);
+    invalidateEnvCache(env.key);
+    if (!rr.ok) {
+      const msg = t("msg.savedReloadFailed", { error: errText(rr.error) || t("err.reloadFailed") });
+      setMessage(msg, true);
+      toast.Show({ title: t("toast.saved"), description: msg, variant: "error" });
+      return;
+    }
+    // 不立刻重读整份列表（reload 后模型目录还要过几秒才加载完），只补读一次 /api/config，
+    // 让界面拿到当前作用域合并后的生效值：项目里删掉覆盖后仍可能继承全局的模型。
+    const fresh = await fetchConfig(env.serverKey, requestDirectory(env));
+    if (fresh) {
+      for (const a of state.agents) {
+        const parsed = parseModel(fresh.agents[a.id] && fresh.agents[a.id].model);
+        state.picks[a.id] = parsed;
+        state.original[a.id] = modelKey(parsed);
+      }
+    } else {
+      for (const id of r.changedIds || []) {
+        state.picks[id] = null;
+        state.original[id] = "";
+      }
+    }
+    recomputeDirty();
+    setMessage(t("toast.defaultsRestored"));
+    toast.Show({
+      title: t("toast.defaultsRestored"),
+      description: t("toast.defaultsRestoredDesc", { count: r.changed }),
+      variant: "success",
+    });
+    touch();
+  }
+
   // 安装 omo 到当前服务器：复制 .server/ 到 plugins/rune-omo，清掉旧配置条目，再重载
   async function installOmo() {
     const env = currentEnv();
@@ -1643,6 +1720,14 @@ module.exports = plugin.defineWindow(function (ctx) {
         size: "small",
         disabled: state.busy || !canWrite,
         onPress: function () { reload(); },
+      }),
+      ui.button({
+        key: "reset-default",
+        text: t("action.resetDefault"),
+        variant: "neutral",
+        size: "small",
+        disabled: state.busy || state.loading || !canWrite || state.agents.length === 0,
+        onPress: function () { resetDefaults(); },
       }),
       ui.text(state.message || "", {
         key: "status",

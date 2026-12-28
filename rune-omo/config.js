@@ -5,7 +5,7 @@
 //
 // 远程服务器没有文件系统通道，调用方应先判断 env.writable。
 
-const { setAgentConfig } = require("./jsonc");
+const { setAgentConfig, setAgentModel } = require("./jsonc");
 
 // 把字符串塞进 shell 单引号里：单引号要写成 '\''
 function shQuote(s) {
@@ -473,6 +473,26 @@ async function applyAgentModel(run, env, agentId, value, disabled) {
   return { ok: true, action: edited.action, unchanged: false };
 }
 
+// 一次改多个 agent 的 model（只动 model，不动 disabled）：读一次、写一次，避免逐个 agent 反复读写
+async function applyAgentModels(run, env, edits) {
+  const read = await readConfig(run, env);
+  if (!read.ok && !read.missing) return read;
+  const before = read.ok ? read.text : "{}";
+  let text = before;
+  const changedIds = [];
+  for (const e of edits || []) {
+    if (!e || !e.id) continue;
+    const r = setAgentModel(text, e.id, e.model);
+    if (!r.ok) return { ok: false, error: r.error || "err.editFailed" };
+    if (r.text !== text) changedIds.push(e.id);
+    text = r.text;
+  }
+  if (text === before) return { ok: true, changed: 0, changedIds: [], unchanged: true };
+  const wrote = await writeConfig(run, env, text);
+  if (!wrote.ok) return wrote;
+  return { ok: true, changed: changedIds.length, changedIds, unchanged: false };
+}
+
 // 让服务器重新读配置。没有 CLI 通道就跳过
 async function reloadConfig(run, env) {
   if (env.kind === "local") {
@@ -490,4 +510,4 @@ async function reloadConfig(run, env) {
   return { ok: false, error: "err.reloadUnsupported" };
 }
 
-module.exports = { readConfig, writeConfig, readTextFile, writeTextFile, applyAgentModel, reloadConfig, resolveProjectPaths, ensureProjectConfigLinks, envPath, shQuote, psQuote };
+module.exports = { readConfig, writeConfig, readTextFile, writeTextFile, applyAgentModel, applyAgentModels, reloadConfig, resolveProjectPaths, ensureProjectConfigLinks, envPath, shQuote, psQuote };
