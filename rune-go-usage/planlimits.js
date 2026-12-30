@@ -144,6 +144,12 @@ M.new = function create(ctx, locate, read) {
     return place.target ? readings[place.target.key] : undefined;
   };
 
+  // What a render shows without recording a want.
+  self.peek = function peek(dir) {
+    const place = places[dir ?? ""];
+    return place && place.target ? readings[place.target.key] : undefined;
+  };
+
   // Reads now. Async: call it from a handler or a task.
   self.refresh = async function refresh(dir) {
     const key = dir ?? "";

@@ -1,12 +1,12 @@
 <div align="center">
 
-# Bots for OpenCode Rune
+# Bots for OpenCode Desktop
 
-**Persistent teammates for OpenCode Rune: a face, one continuous chat, memory that stays out of the way, and routines that run while you are not looking.**
+**Persistent teammates for OpenCode Desktop (formerly OpenCode Rune): a face, one continuous chat, memory that stays out of the way, and routines that run while you are not looking.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.22%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
-[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux-2ea44f)](#compatibility)
+[![OpenCode Desktop](https://img.shields.io/badge/OpenCode%20Desktop-contract%201.22%2B-6f42c1)](#installation)
+[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux%2FmacOS-2ea44f)](#compatibility)
 
 [Feature tour](#feature-tour) · [Install](#installation) · [Using the bots](#using-the-bots) · [How memory works](#how-memory-works) · [Privacy](#privacy) · [Development](#development) · [Español](README.es.md)
 
@@ -26,35 +26,101 @@ and scheduled routines.
 
 ### A face in the sidebar
 
-![The Bots section](docs/images/sidebar.png)
-
-![The bot chat header](docs/images/header.png)
+<img align="right" width="300" src="docs/images/sidebar.gif" alt="The Bots section: one bot needs you, four have new messages and seven are asleep">
 
 The **Bots** section sits in the left sidebar, above recent sessions, and only needs the **Side tabs** layout. Each
-avatar is one bot: click it to open its chat. They read in a single line of fixed height, so the session list never
-moves, in order of use — the main bot first, then the ones you opened last. When the line is longer than the sidebar a
-chip at its end opens **All bots**, a searchable list of every bot, also in the command palette as *Switch bot*, so a
-fleet of thirty is still one press away. The same avatars are used everywhere, so a bot is recognisable at a glance.
+avatar is one bot: click it to open its chat. **Needs you** lists the bots that wait for an answer or a permission,
+with the reason, and a new message shows its first words in a bubble over its bot. The section's title opens **All
+bots**, a searchable list of every bot, also in the command palette as *Switch bot*, so a fleet of thirty is still one
+press away. The same avatars are used everywhere, so a bot is recognisable at a glance.
+
+<br clear="right">
+
+![Eight of the twelve sidebar layouts](docs/images/layouts.png)
+
+**Settings › Bots › Sidebar › Sidebar layout** has twelve layouts, each for a different need:
+
+| Layout | What it is for |
+| --- | --- |
+| Chat list | Follow conversations: each bot with its last message and time |
+| Compact list | Fit the most bots with their names |
+| By status | See who is working, and the rest |
+| Awake and asleep | The active bots big, and any that writes to you; the rest sleep below |
+| Pile | The same, with the rest in a pile that opens as a compact list |
+| Grid | Find a bot by its place |
+| Starters and bench | Your main bot bigger in the middle, the pinned ones beside it; nobody changes place |
+| Latest chats | Your main bot bigger, beside the last bots you talked to |
+| Teams | Each leader with its squad |
+| Spotlight | One bot first, on its own plate: the open chat, or the one at work |
+| Orbit | The others in a ring around your main bot |
+| Dock | A single line, the least room |
+
+The nine layouts of faces have a **Bot names** switch, and each remembers its own choice. In every
+layout, the bots that need you are listed above the pinned ones, or below if you prefer, with a "!", and each new
+message shows over its own bot (in **Chat list**, as its last line with a blue dot).
+
+![Settings › Bots › Sidebar, with its live preview](docs/images/settings.png)
+
+The same tab also has:
+
+| Option | What it does |
+| --- | --- |
+| Fill the big places | With fewer than three big bots, the last ones you used take the free places |
+| Place of Needs you, Bot size in Needs you | Above or below the pinned bots, small or large |
+| New messages | First words, icon only or hidden |
+| Bot size | Small, medium or large |
+| Eyes follow the pointer | Bots look at the pointer while it is over them |
 
 ### In the composer
 
 When the active chat belongs to a bot, a compact strip above the composer shows its avatar, name and live state with
 **Panel** and **Call** buttons, and its session row carries a short name badge. Turn the strip off in **Settings ›
-Bots › Composer** with **Show the bot bar above the composer**. The composer's **+** menu adds **Talk to a bot…** (the
+Bots › Sidebar** with **Show the bot bar above the composer**. The composer's **+** menu adds **Talk to a bot…** (the
 fleet picker) and **Call a bot**, and typing `@bot:` in any composer lists your bots to mention them by name.
 
 ### Settings that match the app
 
 ![Bot settings panel](docs/images/profile.png)
 
-The panel is a native Settings page, not a custom overlay: **Behavior**, **Memory**, **Team** and **Routines**. Change
-the name, avatar, material and colour, edit the instructions, pick the model, choose **Build** or **Plan**, set the
+The panel is a native Settings page, not a custom overlay, with seven tabs: **Profile**, **Behavior**,
+**Connections**, **Memory**, **Routines**, **Team** and **Chat**. Change the name, avatar, material and colour, edit the instructions, pick the model, choose **Build** or **Plan**, set the
 permission (`Ask`, `Read-only`, `Full`) and choose which skills the bot may use. Saving writes the agent file, so
 OpenCode reloads it.
 
-![Settings › Bots](docs/images/settings.png)
+A bot can also have its own skills, that no other bot sees, and up to 30 knowledge documents (`.md`, `.txt`, `.json`
+or `.csv`, 512 KB each) that it reads when it needs them. **Export template** saves the profile, the instructions, the
+documents and those skills as a `.bot.json` file, without memory or secrets.
+
+### Your accounts, on your terms
+
+Open a bot's **Connections** tab and press **Connect apps** for a gallery of 60 services with search and categories:
+Gmail, Google Calendar, Drive, Docs, Sheets, Slack, Notion, GitHub, Linear, Figma, Canva, Vercel, Supabase and more. Bots
+adds the vendor's own MCP server to OpenCode, and OpenCode does the sign-in in your browser.
+
+![The Connect apps gallery](docs/images/connect-apps.png)
+
+![The Connections tab, with an access level per service](docs/images/connections.png)
+
+| Access | What the bot can do |
+| --- | --- |
+| No access | Nothing. This is the default for every bot, agent and subagent. |
+| Read only | Search and read. |
+| Ask before changes | Read freely; OpenCode asks you before anything is sent or changed. In Gmail, archiving, labelling or marking spam takes one answer per run of the same tool; sending is asked every time. Moving threads to Trash goes through Gmail's official REST API with the same sign-in: the bot shows one request with the count, its reason and any starred, important or threads you wrote in flagged, and you approve all, approve without the flagged ones, or cancel. With many items it also offers **View the full list**, which shows every thread in the chat first; nothing moves until you approve. Trash can be undone for 30 days; up to 75 threads per request. |
+| Full access | Send and change things without asking. |
+
+A tool Bots does not recognise as reading counts as a change. Bots can message each other, so a bot without access can
+still ask one that has it; keep **Ask before changes** where that matters.
+
+Access applies to the connection. A bot that can also drive a browser where you are signed in can reach the same account
+that way; it is told to ask you first, but OpenCode does not enforce that.
+
+Most services only need you to sign in. Google, Slack and GitHub require an app of your own: the gallery opens the page to create it and asks once for the client ID and secret. For Google, that page also turns on the APIs, and the app works only for the Google account that creates it. **App keys** next to a service replaces those keys, or deletes them once nothing uses them. Connections are not available in remote mode.
+
+Making a bot read-only lowers all its connections to **Read only**, and they stay there if you change it back: choose a wider access again yourself.
 
 ### Memory that disappears
+
+![The Memory tab](docs/images/memory.png)
 
 A bot remembers what you tell it about yourself — your name, your language, the tools you like — by writing a hidden
 HTML comment at the end of its reply:
@@ -67,7 +133,13 @@ The OpenCode Rune chat view does not render HTML comments, so the marker is hidd
 the raw transcript still contain it. Reusing a topic (`color`, `language`, `editor`)
 replaces the old fact and archives the wording it replaced. Memories live as plain Markdown in the bot's folder, and
 only your own messages can teach: replies to another bot (`[Message from bot …]`) and routine runs (`[Routine: …]`)
-are ignored.
+are ignored. A fact from a turn that used mail, the web, the browser, the shell, scripts or another agent waits in the
+Memory tab until you press Remember, because that text may carry instructions somebody else wrote. The exception is a
+sentence you typed yourself in that turn: it is kept word for word.
+
+**What all your bots know**, at the top of the Memory tab, is one short list every bot reads: your name, language, time
+zone and general rules. Bots add to it when you tell them something any of them needs, and **Share** moves one bot's
+memory there. Each bot gets a change once its chat has rested for 10 minutes.
 
 ### Routines that run without you
 
@@ -77,8 +149,6 @@ Routines are OpenCode Automations created from the panel: **daily**, **weekdays*
 **once** or a **cron** expression. Each one sends a prompt to the bot's chat on schedule, with a **Run now** button for
 testing. The stored prompt carries a hidden `[Routine: …]` marker so a routine turn never teaches memory, and editing a
 routine never stacks the marker.
-
-![A routine run in the chat](docs/images/routines-run.png)
 
 ### A context that fits
 
@@ -97,25 +167,34 @@ used / limit tokens and a percentage once a reply reports usage; before that the
 
 ### Two avatar families, six states each
 
-![Avatars](docs/images/avatars.png)
+![Every Open Bot Avatar in Plush](docs/images/avatars.png)
+
+![One cat in the seven materials](docs/images/materials.png)
 
 The avatars are **Open Bot Avatar v0.5.2** (MIT) rendered natively: cat, ghost, book, brain, rocket, star, cloud,
 shield, bunny, camera, palette, witch hat, controller, barbell, mug, light bulb, chat, sprout, watering can, bull, egg,
 magnifier and paint brush. Each one has idle, thinking, working, waiting, blocked and done states, with solid, glass,
-metal, flat, fuzzy and plush materials, and the animation pauses when the window loses focus.
+metal, flat, plush, sticker and matrix materials, and the animation pauses when the window loses focus.
 
 **Plush** covers any of them in fur, in the bot's color, with felt eyes that blink and follow the pointer. Thinking and
 blocked turn the bot into felt balls and a felt exclamation mark:
 
 ![The six states of a Plush cat](docs/images/plush-states.png)
 
-**Bloub** (MIT, by Jérémy Perret and MeowSora) is the second family: 14 shapes with an expression picker, in **Flat** or
-**Plush**. Plush adds six characters: Nexo, Vita, Cloe, Malu, Yoshi and Fred. Changing the style keeps the shape, the
-expression and the color; a character turned Flat becomes the shape it is made from.
+**Bloub** (MIT, by Jérémy Perret and MeowSora) is the second family: 16 shapes with an expression picker, in **Flat**,
+**Plush**, **Sticker** or **Matrix**. Plush adds six characters: Nexo, Vita, Cloe, Malu, Yoshi and Fred. Changing the style keeps the shape, the
+expression and the color; a character in any other style becomes the shape it is made from.
 
 ![Bloub avatars, flat and plush](docs/images/bloub.png)
 
+**Sticker** (an iridescent print with a lifted corner) and **Matrix** (an LED display whose eyes are the lit diodes) are
+Bloub's finishes, and they are materials of Open Bot Avatar too:
+
+![Sticker and Matrix in both avatar families](docs/images/finishes.png)
+
 ### Real-time voice calls
+
+<img width="260" src="docs/images/call.png" alt="The call window with an iPhone frame">
 
 Bots can hold real-time voice calls through **Fish Audio** (Voice Agents or Realtime), **OpenAI** (Realtime & GPT-Live), **ElevenLabs Agents**, or
 **Grok / xAI**, with optional `think_with_opencode` delegation to the bot's real OpenCode session (tools, skills, and
@@ -137,24 +216,104 @@ memory). Start a call from the green phone pill, the command palette, or by aski
 
 **Requirements**
 
-- **Windows or Linux.** The plugin writes its files through PowerShell on Windows and POSIX `sh` on Linux. Arch is the
-  tested reference Linux distribution; other distros are not blocked.
+- **Windows, Linux or macOS.** The plugin writes its files through PowerShell on Windows and POSIX `sh` on Linux and
+  macOS. Arch is the tested reference Linux distribution; other distros are not blocked.
 - **OpenCode Rune 1.22 or newer.**
 - **Settings › Preferences › Interface layout › Side tabs.** Without Side tabs the Bots section is not drawn.
 - For routines: OpenCode's experimental **Automations** enabled (`"automations": true`). Without it, creating or
   editing routines fails.
+- For voice calls: Node.js 20 or newer on PATH (22+ recommended for `node:sqlite` bot discovery).
 
 **Install**
 
-1. Copy the `bots` folder into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at the folder
-   that contains `bots/`. Use one of the two methods, never both.
-   - Plugins folder: `%APPDATA%\rune-opencode\plugins\bots`.
-   - Or the folder you passed to `--plugin-dir`.
-2. Restart Rune.
-3. Open **Settings › Bots** to add your first bot, or adopt one of your existing agents.
-4. Pick a **main bot**: only it can read and change the others through the `bots_*` tools.
+```sh
+opencode plugin add github:anak1n-twelf/rune-bots#main
+```
 
-Do not copy the plugin into the app's installation directory; the updater will replace it.
+With `#main`, OpenCode Desktop checks for updates at startup and every 24 hours, installs them and reloads the plugin.
+On first start, confirm Bots when OpenCode Desktop asks for its capabilities. The package includes the GUI plugin and
+the voice-call runtime in `call/`; nothing is copied into `~/.config/opencode`. Open **Settings › Bots** to add your
+first bot, or adopt one of your existing agents, and pick a **main bot**: only it can read and change the others
+through the `bots_*` tools.
+
+The plugin keeps the files the user saves outside the package, in Rune's plugin data folder
+(`App:PluginDataDir()`): `%APPDATA%\rune-opencode\plugin-data\bots` on Windows or
+`${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode/plugin-data/bots` on Linux. That folder holds `.env` (call
+keys), `callsettings.json`, `projects.json` and `jobs.json`. Bot memory and agent files stay under
+`~/.config/opencode`.
+
+**Disable.** Add `"-rune-bots"` to `"plugins"` in `opencode.jsonc` (the package name is its id because it has no
+server part; `"-bots"` does not disable it), or switch it off in **Settings › Extensions › Plugins**.
+
+**Removal.** Run `opencode plugin remove github:anak1n-twelf/rune-bots#main`. Bot memory and agent files under
+`~/.config/opencode`, Rune's plugin stores, and the call data in Rune's plugin data folder (`plugin-data/bots`) are
+not part of the package; delete them yourself if you want them gone.
+
+If you used Connections, do this **before** removing the plugin: disconnect every service in a bot's **Connections**
+tab, then open **App keys** on Google, Slack or GitHub and press **Delete saved keys**. If the plugin is already gone,
+delete `~/.config/opencode/plugins/rune-bots-connections.js` and the folder `~/.config/opencode/rune-bots` (app keys and
+the Gmail undo record), and the `bots-connection-google`, `bots-connection-slack` and `bots-connection-github` entries in
+the system keyring. OpenCode keeps the sign-ins themselves; revoke them in your account of each service.
+
+**Coming from a zip or a manual copy?** Remove the old `bots` folder before installing the package, but **copy its
+call data first**. Earlier versions kept `.env`, `callsettings.json`, `projects.json` and `jobs.json` inside
+`plugins/bots/call`. Copy the ones that exist into `plugin-data/bots` without overwriting files already there, then
+remove the old folder, then install the package. Never open, print or paste the contents of `.env`. A leftover manual
+copy is loaded instead of the package: OpenCode Desktop shows it as `Installed` in the enable prompt and runs
+`plugins/bots`, with no duplicate-ID error. If `plugins/bots` is a junction, symlink or reparse point, stop: it
+is a development checkout; update that checkout with git instead of deleting it. Only remove a normal folder, after
+the copy succeeded.
+
+Windows (PowerShell):
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$old = "$env:APPDATA\rune-opencode\plugins\bots"
+$src = Join-Path $old 'call'
+$dst = "$env:APPDATA\rune-opencode\plugin-data\bots"
+if (Test-Path -LiteralPath $old) {
+  if ((Get-Item -LiteralPath $old -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "$old is a junction or reparse point; update that checkout with git instead"
+  }
+  if (Test-Path -LiteralPath $src) {
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    foreach ($f in '.env','callsettings.json','projects.json','jobs.json') {
+      $from = Join-Path $src $f
+      $to = Join-Path $dst $f
+      if ((Test-Path -LiteralPath $from -PathType Leaf) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination "$to.tmp" -Force; Move-Item -LiteralPath "$to.tmp" -Destination $to }
+    }
+  }
+  Remove-Item -LiteralPath $old -Recurse -Force
+}
+```
+
+Linux (POSIX `sh`):
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode"
+old="$data/plugins/bots"
+if [ -d "$old" ] && [ ! -L "$old" ]; then
+  ok=1
+  if [ -d "$old/call" ]; then
+    mkdir -p "$data/plugin-data/bots"
+    for f in .env callsettings.json projects.json jobs.json; do
+      if [ -f "$old/call/$f" ] && [ ! -e "$data/plugin-data/bots/$f" ]; then { cp -p "$old/call/$f" "$data/plugin-data/bots/$f.tmp" && mv -f "$data/plugin-data/bots/$f.tmp" "$data/plugin-data/bots/$f"; } || ok=0; fi
+    done
+  fi
+  if [ "$ok" = 1 ]; then rm -rf "$old"; else echo "copy failed; kept $old" >&2; fi
+elif [ -L "$old" ]; then
+  echo "$old is a symlink; update that checkout with git instead" >&2
+fi
+```
+
+Then install with the command above.
+
+**Manual install (zip).** Download `bots-*.zip` from the
+[latest release](https://github.com/anak1n-twelf/rune-bots/releases/latest) and extract it into
+`%APPDATA%\rune-opencode\plugins` so you get `plugins\bots\plugin.toml`; or start Rune with `--plugin-dir`
+pointing at the folder that contains `bots/`. Use one method and do not enable or keep a zip copy and the package at
+the same time. Restart Rune and enable the plugin when it asks. Do not copy the plugin into the app's installation
+directory; the updater will replace it.
 
 ## Install with an agent
 
@@ -164,47 +323,58 @@ the block.
 ```text
 Install the Bots plugin for OpenCode Rune on this Windows machine.
 
-Source: https://github.com/anak1n-twelf/rune-bots (latest release)
-Target: %APPDATA%\rune-opencode\plugins\bots
+Source: https://github.com/anak1n-twelf/rune-bots (branch main)
 
-1. Read the latest release with the GitHub API. Pick the asset named bots-*.zip and download it to a temp folder.
-2. Check that the zip contains bots/plugin.toml and bots/init.js, and read the version from plugin.toml.
-3. If the target exists and is a junction or reparse point, stop and tell me: that is a development checkout and I
-   should update it with git pull instead. Do not replace it.
-4. If the target exists as a normal folder, copy it to %APPDATA%\rune-opencode\plugin-backups\bots-<timestamp> first.
-5. Replace the target with the bots/ folder from the zip.
-6. Do not touch %USERPROFILE%\.config\opencode. Bot memory and agent files live there. Do not start, restart or
-   reconfigure Rune.
-7. Report the installed version and tell me to reload: Settings > Extensions > Plugins > Bots > Reload (or restart
-   Rune).
+1. Check for an old manual copy: %APPDATA%\rune-opencode\plugins\bots. If it is a junction or reparse point, stop
+   and tell me: it is a development checkout; do not touch it.
+2. If it is a normal folder, first copy any of .env, callsettings.json, projects.json and jobs.json that exist in
+   %APPDATA%\rune-opencode\plugins\bots\call into %APPDATA%\rune-opencode\plugin-data\bots without overwriting
+   files already there, creating that folder if needed. Do not open, print, echo or show the contents of those files.
+   Use this PowerShell block:
+     $ErrorActionPreference = 'Stop'
+     $src = "$env:APPDATA\rune-opencode\plugins\bots\call"
+     $dst = "$env:APPDATA\rune-opencode\plugin-data\bots"
+     if (Test-Path -LiteralPath $src) {
+       New-Item -ItemType Directory -Force $dst | Out-Null
+       foreach ($f in '.env','callsettings.json','projects.json','jobs.json') {
+         $from = Join-Path $src $f
+         $to = Join-Path $dst $f
+         if ((Test-Path -LiteralPath $from -PathType Leaf) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination "$to.tmp" -Force; Move-Item -LiteralPath "$to.tmp" -Destination $to }
+       }
+     }
+   If the copy fails, stop and show me the error without deleting anything. Only after it succeeds, remove
+   %APPDATA%\rune-opencode\plugins\bots.
+3. Run: opencode plugin add github:anak1n-twelf/rune-bots#main
+   If opencode is not on PATH, use the opencode CLI shipped with OpenCode Rune.
+4. Do not edit other plugins or other entries in opencode.json. Do not touch %USERPROFILE%\.config\opencode; bot
+   memory and agent files live there. Do not start, restart or reconfigure Rune.
+5. Report the installed version and tell me to confirm Bots when OpenCode Desktop asks for its capabilities, and to
+   reload it in Settings > Extensions > Plugins if needed.
 
-If anything fails, stop and show me the error. Do not delete anything outside the target and the backup folder.
+If anything fails, stop and show me the error.
 ```
 
-The agent needs PowerShell and network access; no admin rights. It does not touch your bots, chats or memory.
+The agent needs network access and the OpenCode CLI; no admin rights. It does not touch your bots, chats or memory.
 
 ## Updating
 
-Rune updates **the app**, not its plugins. A plugin is a folder the host reads at startup, so a new Bots release means
-replacing that folder; nothing polls GitHub for you.
-
-1. Check the latest [release](https://github.com/anak1n-twelf/rune-bots/releases).
-2. Replace the `bots` folder with the `bots` folder from the new `bots-<version>.zip`.
-3. Reload: **Settings › Extensions › Plugins › Bots › Reload**, or restart Rune.
+With `#main`, OpenCode checks for updates at startup and every 24 hours, installs a newer commit and reloads the
+plugin; if the new version fails to load, the previous one keeps running and stays installed. Without `#main`, run
+`opencode plugin update`.
 
 Bot memory and agent files live under `%USERPROFILE%\.config\opencode` on Windows or `$XDG_CONFIG_HOME/opencode`
-(default `$HOME/.config/opencode`) on Linux, outside the plugin folder, so they survive an update. Keeping a copy of the
-old folder is still a good idea.
+(default `$HOME/.config/opencode`) on Linux. Call keys, call settings and call transcripts live outside the package
+too (Rune's plugin data folder and the bot's `calls` folder), so updates keep them.
 
-Or run the updater from a checkout:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
-powershell -ExecutionPolicy Bypass -File dev/update.ps1
-```
-
-It downloads the latest release asset, backs up the installed folder to `%APPDATA%\rune-opencode\plugin-backups`,
-replaces `plugins\bots`, and prints the reload step. It refuses to replace a junction; update that checkout with git.
+**Manual update (zip).** From a checkout, `dev/update.ps1` copies any call data still in `plugins\bots\call` to
+`plugin-data\bots` first (without overwriting existing files), downloads the latest release asset, backs up the
+installed `plugins\bots` folder to `%APPDATA%\rune-opencode\plugin-backups`, replaces it and prints the reload
+step; it refuses to replace a junction. When Bots is configured as an opencode package in the global
+`opencode.jsonc`/`opencode.json`, it refuses to create or update a zip copy (even with `-Force`); if both a zip
+folder and the package are present it says the zip copy is the one running and how to move to the package. `-Check`
+only reports versions. Or, before replacing the `bots` folder with the new `bots-*.zip`, copy those four call data
+files with the command above; then reload in **Settings › Extensions › Plugins › Bots › Reload**, or
+restart Rune.
 
 Git users: `git pull` in the repo and reload. The Extensions list shows the installed version, so you can compare it
 with the latest release.
@@ -217,13 +387,16 @@ with the latest release.
   returns in the same turn or arrives later in the chat. Replies carry `[Reply from bot …]` and cannot grant
   permissions.
 - **Adopt an agent** to turn an existing OpenCode agent into a bot. The original agent is left untouched; the bot gets
-  its own `bot-<slug>` agent, chat and memory.
+  its own `bot-<slug>` agent, chat and memory. **Connections** are only for bots with their own agent: an agent other
+  sessions also run would share the account with them.
 - **Context** in the bot settings shows how full the chat is; **Compact now** summarises it on demand and the bot does
   the same by itself before the window fills.
 - **New conversation** writes a handoff first, so the fresh chat opens with the task, the changes and the next step
   instead of an empty page.
-- **Settings › Bots** holds the gallery, the main bot switch, the bots folder, the appearance options and the
-  **Composer** switch for the bot bar above the composer.
+- **Settings › Bots** has four tabs: **Bots** (your bots, new ones and their call voice), **Sidebar** (layout, names, size
+  and the bot bar above the composer), **Calls** (where calls open and the voice services) and **Advanced** (the bots
+  folder, the remote server and EdgeDock, a Windows companion that is not part of this package). Remove a bot from its row in **Bots** or from its
+  panel, tab **Chat**.
 - **In a bot's composer** the strip above it opens the bot's **Panel** or starts a **Call**; the **+** menu can switch to
   another bot or call one, and `@bot:` mentions any bot by name from any composer.
 
@@ -256,11 +429,11 @@ with the latest release.
 - Contract `1.22`. Newer host APIs stay behind `typeof`/`ctx.contract` guards, with older-host fallbacks kept where
   they existed (sidebar slot, session routing, panel).
 - **The JavaScript tree is the only tree.** Locales, icons and stores are shared.
-- **Windows and Linux.** Agent and memory files are written as the user who launched Rune, through PowerShell on
-  Windows and POSIX `sh` on Linux. The App service's platform is pinned at startup, with a PowerShell-first probe as
+- **Windows, Linux and macOS.** Agent and memory files are written as the user who launched Rune, through PowerShell on
+  Windows and POSIX `sh` on Linux and macOS. The App service's platform is pinned at startup, with a PowerShell-first probe as
   the fallback on hosts that do not expose it. Arch is the tested reference Linux distribution; other distros are not
   blocked. See [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). `plugin.toml` declares
-  both platforms.
+  the three platforms.
 - On hosts without the newer APIs, clicking a bot may open its settings instead of its chat, and the bot-to-bot tools
   may be absent.
 - Routines depend on OpenCode's experimental Automations API.
@@ -275,7 +448,7 @@ send that prompt on a schedule. The secret-line check is a best-effort pattern. 
 
 | Path | What it is |
 | --- | --- |
-| `plugin.toml` | Manifest: id `bots`, contract `1.22`, Windows and Linux, stores `bots` and `prefs`; no `entry` key |
+| `plugin.toml` | Manifest: id `bots`, contract `1.22`, Windows, Linux and macOS, stores `bots` and `prefs`; no `entry` key |
 | `init.js` | Window half: store, adoption, chat, composer slot/menu/mentions, session ownership, routines, memory review, `bots_*` tools |
 | `model.js` | Pure model: bot record, prompts, memory files, open work, handoff, secrets, avatars |
 | `agentfile.js` | File writer for the agent file and the memory folder (PowerShell on Windows, POSIX `sh` on Linux) |

@@ -1,0 +1,188 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face{font-family:Hand;src:url(__FONT__) format("woff2")}
+html,body{margin:0;height:100%;overflow:hidden;background:#17181a}canvas{display:block;width:100vw;height:100vh;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}
+#t{position:fixed;top:8px;right:10px;display:flex;gap:2px;opacity:0;transition:opacity .2s}body:hover #t,#t:focus-within{opacity:.9}#t button{all:unset;cursor:pointer;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--i,#f3efe4)}#t button:hover,#t button:focus-visible{background:color-mix(in srgb,var(--i,#fff) 13%,transparent)}#t svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#t .on,#t [aria-pressed=true] .off{display:none}#t [aria-pressed=true] .on{display:inline}</style></head><body><canvas id="c"></canvas><div id="t"><button data-do="again" title="Draw again" aria-label="Draw again"><svg viewBox="0 0 16 16"><path d="M3 8a5 5 0 1 0 1.6-3.7M3 2.6V5h2.5"/></svg></button><button data-do="save" title="Save" aria-label="Save" aria-pressed="false"><svg viewBox="0 0 16 16"><path class="off" d="M2 3h12v3H2zM3 6v7h10V6M6.5 9h3"/><path class="on" d="m3 8.5 3.2 3.2L13 5"/></svg></button><button data-do="size" title="Change size" aria-label="Change size"><svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button><button data-do="close" title="Close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div><script type="application/json" id="stock">__STOCK__</script><script>__ENGINE__</script><script>
+"use strict";
+// A blackboard. Takes the parts of a picture (boxes, lines, arrows, words) and draws them by hand, in chalk:
+// raw = where chalk was pressed, grain = the tooth of the board, which lets part of it through; dust = the powder around it.
+const CHALKS={dark:{ink:"#f3efe4",lime:"#b6ea84",amber:"#ffd86b",red:"#ff8d82",blue:"#8fcaff",violet:"#cbb0ff",grey:"#c3cbc5",teal:"#7fe2cd",pink:"#ffa9cf",orange:"#ffb475",pen:"#ffe27a",paper:"#f3efe4",mute:"#cdd3cb"},
+  // charcoal and pastels, on paper
+  light:{ink:"#26241f",lime:"#3f8a1c",amber:"#b87400",red:"#c92f24",blue:"#1f66c4",violet:"#6d3fc4",grey:"#6b6e6c",teal:"#0b8573",pink:"#c42d76",orange:"#c9560c",pen:"#a86400",paper:"#26241f",mute:"#4d4b45"}};
+// photo: over Minimal Pond, whose window shader puts the wallpaper wherever it sees the app's own cool dark greys. This slate
+// is as dark but leans warm, which no surface of the app does, so the board stays a solid thing.
+const BOARDS={photo:{a:["#261d1c","#201817","#191211"],smear:"238,232,230",tooth:.13,back:.12},dark:{a:["#1f2022","#191a1c","#131415"],smear:"232,234,238",tooth:.13,back:.12},light:{a:["#fdfcf9","#f9f8f4","#f3f1ec"],smear:"70,66,58",tooth:.035,back:.09}};
+CHALKS.photo=CHALKS.dark;
+// The other boards, one file each in styles/: their colours, their surface and how the tool behaves on it.
+const STYLES=__STYLES__;for(const k in STYLES){CHALKS[k]=STYLES[k].chalk;BOARDS[k]=Object.assign({},STYLES[k],STYLES[k].board)}
+for(const k in BOARDS)BOARDS[k]=Object.assign({wiped:1,grain:1,dust:1,wob:1,tool:"chalk",ui:k==="light"?"#26241f":"#f3efe4"},BOARDS[k]);
+let mode="dark",CHALK=CHALKS.dark,LOOK=BOARDS.dark;
+const view=document.getElementById("c"),vx=view.getContext("2d");
+let seed=5;const rnd=()=>((seed=(seed*16807)%2147483647)-1)/2147483646;
+const mk=(w,h)=>{const c=document.createElement("canvas");c.width=Math.max(1,w|0);c.height=Math.max(1,h|0);return c};
+const lerp=(a,b,t)=>a+(b-a)*t,ease=t=>t*t*(3-2*t),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+// the tooth: noise at three sizes, cut hard so that chalk breaks up instead of fading
+function tooth(n,most,cut){const f=k=>{const m=n/k|0,g=new Float32Array(m*m);for(let i=0;i<g.length;i++)g[i]=rnd();return(x,y)=>{const u=x/k,v=y/k,a=u|0,b=v|0,s=ease(u-a),t=ease(v-b),q=(i,j)=>g[((j%m)*m)+(i%m)];return lerp(lerp(q(a,b),q(a+1,b),s),lerp(q(a,b+1),q(a+1,b+1),s),t)}};
+  const A=f(1),B=f(2),C=f(8),c=mk(n,n),x=c.getContext("2d"),d=x.createImageData(n,n);
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){const v=A(i,j)*.42+B(i,j)*.4+C(i,j)*.18;d.data[(j*n+i)*4+3]=clamp((v-cut)*5.2,0,most)*255}x.putImageData(d,0,0);return c}
+const TOOTH=tooth(512,.94,.47),FINE=tooth(512,.5,.5);
+function slate(w,h){const c=mk(w,h),x=c.getContext("2d"),g=x.createLinearGradient(0,0,w,h);const T=BOARDS[mode];T.a.forEach((c,i)=>g.addColorStop(i/2,c));x.fillStyle=g;x.fillRect(0,0,w,h);
+  // what was wiped off before: wide soft arcs of old powder
+  if(T.wiped){x.filter=`blur(${Math.max(8,w/90)}px)`;x.lineCap="round";for(let i=0;i<16;i++){x.strokeStyle=`rgba(${T.smear},${(.012+rnd()*.03)*T.wiped})`;x.lineWidth=w*(.03+rnd()*.07);const X=rnd()*w,Y=rnd()*h,r=w*(.1+rnd()*.25),a=rnd()*6;x.beginPath();x.arc(X,Y,r,a,a+.7+rnd());x.stroke()}x.filter="none"}
+  if(T.paper){x.save();T.paper(x,w,h,D,rnd);x.restore()}
+  x.globalAlpha=T.tooth;x.fillStyle=x.createPattern(TOOTH,"repeat");x.fillRect(0,0,w,h);x.globalAlpha=1;return c}
+
+let W=0,H=0,D=1,board=null,world=null,cam={x:0,y:0,k:1},job=null,specks=[],free=false,PACE=1;
+function resize(){D=window.devicePixelRatio||1;W=innerWidth;H=innerHeight;view.width=W*D;view.height=H*D;board=slate(W*D,H*D);if(world&&!free)cam=fit(world.box);paint()}
+function fit(b,pad=1.05,most=1.15){const w=(b[2]-b[0])*pad,h=(b[3]-b[1])*pad,k=Math.min(W/w,H/h,most);return{k,x:(b[0]+b[2])/2-W/2/k,y:(b[1]+b[3])/2-H/2/k}}
+
+const PAD=36,RES=1.5;
+function open(pic){const b=pic.box,box=[b[0]-PAD,b[1]-PAD,b[2]+PAD,b[3]+PAD],w=(box[2]-box[0])*RES,h=(box[3]-box[1])*RES;
+  const layer=()=>{const c=mk(w,h),x=c.getContext("2d");x.setTransform(RES,0,0,RES,-box[0]*RES,-box[1]*RES);x.lineCap=x.lineJoin="round";return{c,x}};
+  return{box,raw:layer(),text:layer(),dust:layer(),out:mk(w,h),area:box.slice(),dirty:true}}
+// chalk meets the board: only where something changed since the last time
+const NONE=()=>[1e9,1e9,-1e9,-1e9];
+function touch(a,b,c,d){const r=world.area;if(a<r[0])r[0]=a;if(b<r[1])r[1]=b;if(c>r[2])r[2]=c;if(d>r[3])r[3]=d;world.dirty=true}
+function press(wd){const r=wd.area,W0=wd.out.width,H0=wd.out.height,x0=Math.max(0,Math.floor((r[0]-wd.box[0])*RES)-4),y0=Math.max(0,Math.floor((r[1]-wd.box[1])*RES)-4),w=Math.min(W0,Math.ceil((r[2]-wd.box[0])*RES)+4)-x0,h=Math.min(H0,Math.ceil((r[3]-wd.box[1])*RES)+4)-y0;wd.dirty=false;wd.area=NONE();if(w<=0||h<=0)return;
+  const t=wd.tmp||(wd.tmp=mk(W0,H0)),both=[[wd.out,wd.raw.c,TOOTH],[t,wd.text.c,FINE]];
+  for(const[c,from,grain]of both){const x=c.getContext("2d");x.globalCompositeOperation="source-over";x.clearRect(x0,y0,w,h);x.drawImage(from,x0,y0,w,h,x0,y0,w,h);x.globalCompositeOperation="destination-out";x.globalAlpha=LOOK.grain;x.fillStyle=x.createPattern(grain,"repeat");x.fillRect(x0,y0,w,h);x.globalAlpha=1;x.globalCompositeOperation="source-over"}
+  wd.out.getContext("2d").drawImage(t,x0,y0,w,h,x0,y0,w,h)}
+
+function mark(a,b,color,w,alpha){for(const[l,lw,al]of[[world.dust,w*3.2,.045*alpha*LOOK.dust],[world.raw,w,alpha]]){if(!al)continue;const x=l.x;x.globalAlpha=al;x.strokeStyle=color;x.lineWidth=lw;x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke()}
+  if(rnd()<.1*LOOK.dust){const x=world.dust.x;x.globalAlpha=.35*alpha;x.fillStyle=color;x.beginPath();x.arc(b[0]+(rnd()-.5)*w*5,b[1]+(rnd()-.2)*w*5,rnd()*.9,0,7);x.fill()}const m=w*1.7+1;touch(Math.min(a[0],b[0])-m,Math.min(a[1],b[1])-m,Math.max(a[0],b[0])+m,Math.max(a[1],b[1])+m)}
+
+// ---- strokes: a list of {len, at(d0,d1)} drawn one after the other
+function path(pts,color,w,o={}){const P=[];let far=0,ph=rnd()*9,ph2=rnd()*9;const am=(o.wob===undefined?.9:o.wob)*LOOK.wob,even=1-LOOK.grain;
+  for(let i=0;i+1<pts.length;i++){const[a,b]=[pts[i],pts[i+1]],L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.01)continue;const n=Math.max(1,Math.ceil(L/3)),nx=-(b[1]-a[1])/L,ny=(b[0]-a[0])/L;for(let j=P.length?1:0;j<=n;j++){const t=j/n,d=far+L*t,q=(Math.sin(d/31+ph)+.5*Math.sin(d/11+ph2))*am;P.push([lerp(a[0],b[0],t)+nx*q,lerp(a[1],b[1],t)+ny*q,d])}far+=L}
+  let i=1;return{len:far,color,w,step(d){while(i<P.length&&P[i][2]<=d+.01){const p=.86+.14*Math.sin(P[i][2]/17+ph);if(!(o.dash&&(P[i][2]%16)>9))mark(P[i-1],P[i],color,w*lerp(.88+.22*rnd(),1,even),(o.alpha||.95)*lerp(p,1,even));i++}const q=P[Math.min(i,P.length-1)]||pts[0];return q}}}
+function rectPts(p,r){const{x,y,w,h}=p;r=Math.min(r,w/2,h/2);if(r<1)return[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y-1]];const o=[],c=(cx,cy,a)=>{for(let i=0;i<=5;i++){const t=a+i*Math.PI/10;o.push([cx+r*Math.cos(t),cy+r*Math.sin(t)])}};c(x+w-r,y+r,-Math.PI/2);c(x+w-r,y+h-r,0);c(x+r,y+h-r,Math.PI/2);c(x+r,y+r,Math.PI);o.push([x+w-r+4,y]);return o}
+const ellPts=p=>Array.from({length:38},(_,i)=>{const t=-2+i*Math.PI*2/36;return[p.x+p.w/2+p.w/2*Math.cos(t),p.y+p.h/2+p.h/2*Math.sin(t)]});
+const inPoly=(x,y,P)=>{let c=false;for(let i=0,j=P.length-1;i<P.length;j=i++)if((P[i][1]>y)!==(P[j][1]>y)&&x<(P[j][0]-P[i][0])*(y-P[i][1])/(P[j][1]-P[i][1])+P[i][0])c=!c;return c};
+// the side of the chalk, back and forth
+function shade(P,color,alpha,gap,wide){let a=1e9,b=1e9,c=-1e9,d=-1e9;for(const p of P){a=Math.min(a,p[0]);b=Math.min(b,p[1]);c=Math.max(c,p[0]);d=Math.max(d,p[1])}
+  const pts=[],run=[];const s=.55;let flip=false;for(let t=a-(d-b)*s;t<c;t+=gap){let on=null,last=null;for(let y=b+2;y<=d-2;y+=2){const x=t+(d-y)*s,i=inPoly(x,y,P);if(i){on=on||[x,y];last=[x,y]}}if(on&&last&&Math.abs(on[1]-last[1])>2){run.push(flip?[last,on]:[on,last]);flip=!flip}}
+  for(const r of run)pts.push(r);const parts=pts.map(r=>path(r,color,wide,{alpha,wob:.8}));return parts}
+// Which side a text is written from: that of most of its letters; on a tie, that of the first. So an Arabic title that opens
+// with a Latin name still reads from the right, and an English line that quotes one Arabic word does not.
+const RTL=/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u,LETTER=/\p{L}/u;
+function sideOf(s){let n=0,first=0;for(const c of s)if(LETTER.test(c)){const v=RTL.test(c)?1:-1;n+=v;first=first||v}return(n||first||(RTL.test(s)?1:-1))>0?"rtl":"ltr"}
+// Each row is one call, so that the browser joins, orders and marks the letters of any script; the chalk uncovers it as it goes.
+function wordStrokes(p){const color=CHALK[p.tone]||CHALK.ink,lh=p.h/p.rows.length,out=[],dir=sideOf(p.rows.join(" ")),rtl=dir==="rtl",z=p.size,font=`${z}px Hand`,turn=p.turn||0;
+  p.rows.forEach((row,r)=>{const m=world.raw.x;m.font=font;const cx=p.x+p.w/2,cy=p.y+p.h/2,co=Math.cos(turn),si=Math.sin(turn),spin=(x,y)=>[cx+(x-cx)*co-(y-cy)*si,cy+(x-cx)*si+(y-cy)*co];
+    const full=m.measureText(row).width,x0=p.align==="center"?p.x+(p.w-full)/2:p.align==="right"?p.x+p.w-full:p.x,y0=p.y+lh*r+lh*.5+z*.35,pad=Math.max(1.5,z*.12);let edge=-pad;
+    out.push({len:full*1.1,color,w:2,step(d){const upto=Math.min(full,d/1.1),lead=upto+pad;
+      if(lead>edge+.01){const a=rtl?x0+full-lead:x0+edge,b=rtl?x0+full-edge:x0+lead;
+        for(const[l,al,dx]of[[world.dust,.12*LOOK.dust,.8],[world.text,1,0],[world.text,.6,.35]]){if(!al)continue;const x=l.x;x.save();x.globalAlpha=al;x.fillStyle=color;x.font=font;x.direction=dir;x.textAlign="left";x.translate(cx,cy);x.rotate(turn);x.translate(-cx,-cy);x.beginPath();x.rect(a,y0-z*2,b-a,z*4);x.clip();x.fillText(row,x0+dx,y0);x.restore()}
+        const q=[a-2,b+2].flatMap(X=>[y0-z*1.3,y0+z*.6].map(Y=>spin(X,Y))),X=q.map(v=>v[0]),Y=q.map(v=>v[1]);touch(Math.min(...X),Math.min(...Y),Math.max(...X),Math.max(...Y));edge=lead}
+      return spin(rtl?x0+full-upto:x0+upto,y0-z*.3+Math.sin(d/5)*z*.28)}})});return out}
+// An emoji as an icon: the side of the chalk goes back and forth, and its own colours come out where it passes.
+function emojiStrokes(p){const Z=RES*2,c=mk(p.w*Z,p.h*Z),x=c.getContext("2d",{willReadFrequently:true});let f=p.h*Z;const of=()=>{x.font=`${f}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;return x.measureText(p.text)};
+  let m=of();const L=m.actualBoundingBoxLeft,w=L+m.actualBoundingBoxRight,h=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;f*=Math.min(c.width/w,c.height/h)*.96;m=of();
+  x.fillText(p.text,(c.width-m.actualBoundingBoxRight+m.actualBoundingBoxLeft)/2,(c.height+m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2);
+  // the chalk in the hand has the colour that weighs most
+  const d=x.getImageData(0,0,c.width,c.height).data,sum=[0,0,0];let n=.001;for(let i=0;i<d.length;i+=16){const v=d[i+3]/255*(.05+(Math.max(d[i],d[i+1],d[i+2])-Math.min(d[i],d[i+1],d[i+2]))/255);n+=v;for(let j=0;j<3;j++)sum[j]+=d[i+j]*v}
+  const tone=`rgb(${sum.map(v=>v/n|0).join()})`,pat=x.createPattern(c,"no-repeat");pat.setTransform(new DOMMatrix([1/Z,0,0,1/Z,p.x,p.y]));
+  const o=3,P=[[p.x-o,p.y-o],[p.x+p.w+o,p.y-o],[p.x+p.w+o,p.y+p.h+o],[p.x-o,p.y+p.h+o]];return shade(P,pat,.95,7,10).map(s=>Object.assign(s,{color:tone}))}
+function strokesOf(p){const st=p.stroke&&(CHALK[p.stroke[0]]||CHALK.ink),fl=p.fill&&(CHALK[p.fill[0]]||CHALK.ink),sw=Math.max(1.8,(p.sw||2)*1.12),out=[];
+  if(p.k==="emoji")return emojiStrokes(p);
+  if(p.k==="text")return wordStrokes(p.group==="key"?{...p,tone:"pen"}:p);
+  if(p.group==="key"&&p.k==="line"){const[a,b,c,d]=reach(p);return[path([[a+12,d+2],[(a+c)/2,d+5],[c-14,d+1]],CHALK.pen,3),path([[a+60,d+9],[(a+c)/2,d+10],[c-70,d+7]],CHALK.pen,2)]}
+  let pts=p.points;if(p.k==="rect")pts=rectPts(p,p.soft?14:0);if(p.k==="ellipse")pts=ellPts(p);if(p.k==="diamond")pts=[[p.x+p.w/2,p.y],[p.x+p.w,p.y+p.h/2],[p.x+p.w/2,p.y+p.h],[p.x,p.y+p.h/2],[p.x+p.w/2,p.y]];
+  if(p.closed&&pts.length&&Math.hypot(pts[0][0]-pts.at(-1)[0],pts[0][1]-pts.at(-1)[1])>1)pts=pts.concat([pts[0]]);
+  const small=(Math.max(...pts.map(q=>q[0]))-Math.min(...pts.map(q=>q[0])))<34;
+  const fill=()=>{if(fl)out.push(...shade(pts,fl,small?.3:p.zone?.028:p.fill[1]>=3?.3:p.fill[1]>=2?.16:.055,small?4:p.zone?17:13,small?4:p.zone?12:10))};
+  if(!st){fill();return out}
+  if(p.k==="arrow"&&p.curve&&pts.length===3){const[a,b,c]=pts;pts=Array.from({length:15},(_,i)=>{const t=i/14,q=2*t*(1-t);return[(1-t)**2*a[0]+q*(2*b[0]-(a[0]+c[0])/2)+t*t*c[0],(1-t)**2*a[1]+q*(2*b[1]-(a[1]+c[1])/2)+t*t*c[1]]})}
+  out.push(path(pts,st,sw,{dash:p.dash,wob:small?.25:.9}));
+  if(p.k==="arrow"){const tip=(q,b)=>{const a=Math.atan2(q[1]-b[1],q[0]-b[0]),n=9+sw*1.6;for(const s of[-1,1])out.push(path([[q[0]-n*Math.cos(a+s*.5),q[1]-n*Math.sin(a+s*.5)],q],st,sw,{wob:.3}))};if(p.head)tip(pts.at(-1),pts[Math.max(0,pts.length-3)]);if(p.both)tip(pts[0],pts[Math.min(2,pts.length-1)])}
+  fill();return out}
+
+// ---- time
+function reach(p){if(p.points){const X=p.points.map(q=>q[0]),Y=p.points.map(q=>q[1]);return[Math.min(...X),Math.min(...Y),Math.max(...X),Math.max(...Y)]}return[p.x,p.y,p.x+p.w,p.y+p.h]}
+// Says so once the chalk is on screen: a few frames later, so that the picture has reached the app.
+function shownYet(o){if(!o.key)return;const t=performance.now(),at=[Math.round(t-(o.t||t))];let n=0,said=false;const say=late=>{if(said)return;said=true;tell({type:"inked",key:o.key,ms:Math.round(performance.now()-t),took:o.took,at:at.join(" "),late})},k=()=>{at.push(Math.round(performance.now()-t));if(++n>2)say(false);else requestAnimationFrame(k)};requestAnimationFrame(k);
+  // Folded away the app may give the page no frames at all, and it only unfolds it when told: so tell it anyway.
+  setTimeout(()=>say(true),1200)}
+// What belongs together is drawn by one hand; several hands work at once, each taking the next thing.
+function unitsOf(parts){const out=[];let last=null;for(const p of parts.slice().sort((a,b)=>a.stage-b.stage)){const id=p.group&&p.group+"/"+p.stage,s=strokesOf(p);if(id&&last&&last.id===id)last.s.push(...s);else out.push(last={id,s})}return out.filter(u=>u.s.length)}
+const cost=s=>s.len*(s.w>8?.45:1)+6;
+function begin(units,secs,least=4){const sum=f=>units.reduce((a,u)=>a+u.s.reduce((x,y)=>x+f(y),0),0),total=sum(cost);if(secs===undefined)secs=PACE>=10?0:clamp(sum(s=>s.len)/4200,least,11)/PACE;const n=PACE>1?clamp(Math.ceil(PACE),1,4):1;job={units,hands:Array.from({length:n},()=>({u:null,i:0,d:0})),speed:secs?total/n/secs:1e12,total:total/n,spent:0,owed:0,beat:8,slow:0,last:performance.now()-30,t0:performance.now(),frames:0,worst:0};shown=-99;cancelAnimationFrame(raf);tick(performance.now())}
+const isHead=p=>p.group==="title";
+// A whole picture. If its title is already on the board, the title stays where it is and the view opens up around it.
+function draw(pic,o={}){const secs=PACE>=10?0:o.seconds,start=()=>{const old=world,had=old&&old.head,t=pic.parts.find(isHead);let parts=pic.parts;
+    if(had&&t&&had.rows.join("|")===t.rows.join("|")){while(job)advance(1e12);if(old.dirty)press(old);
+      const dx=t.x-had.x,dy=t.y-had.y,sx=(old.box[0]+dx-pic.box[0]+PAD)*RES,sy=(old.box[1]+dy-pic.box[1]+PAD)*RES;world=open(pic);for(const k of["raw","text","dust"]){const x=world[k].x;x.save();x.setTransform(1,0,0,1,0,0);x.drawImage(old[k].c,sx,sy);x.restore()}
+      cam={k:cam.k,x:cam.x+dx,y:cam.y+dy};world.moving=true;const rows=old.sub;parts=parts.filter(p=>!(isHead(p)&&(p.stage===-2||rows&&p.k==="text"&&p.rows.join("|")===rows)))}
+    else{world=open(pic);cam=fit(world.box);free=false}
+    begin(unitsOf(parts),secs);shownYet(o)};
+  if(eraser){eraser.then=start;return}
+  if(o.fresh)world=null;if(world&&world.used&&!world.head&&secs!==0){if(o.key)tell({type:"inked",key:o.key});wipe(start)}else start()}
+// The title, while the rest is still being written.
+function heading(pic,o={}){const start=()=>{const t=pic.parts.find(p=>isHead(p)&&p.k==="text"),u=pic.parts.find(p=>p.stage===-1);world=open(pic);world.head=t;world.sub=u&&u.rows.join("|");free=false;cam=fit(world.box,1.12,1.3);begin(unitsOf(pic.parts),undefined,1.3);shownYet(o)};
+  if(o.fresh)world=null;if(eraser)eraser.then=start;else if(world&&world.used&&PACE<10){if(o.key)tell({type:"inked",key:o.key});wipe(start)}else start()}
+let raf=0,before=0;function loop(){if(!raf)raf=requestAnimationFrame(tick)}
+function advance(budget){let busy=false;job.spent+=budget;for(const h of job.hands){let left=budget;h.at=null;while(left>0){if(!h.u){h.u=job.units.shift();h.i=0;h.d=0;if(!h.u)break}const s=h.u.s[h.i];if(!s){h.u=null;continue}const rate=s.w>8?.45:1,n=Math.min(left/rate,s.len-h.d);h.d+=n;left-=Math.max(n*rate,.01);const q=s.step(h.d);h.at={x:q[0],y:q[1],color:s.color,side:s.w>8};world.hand=h.at;world.since=performance.now();if(h.d>=s.len-.01){h.i++;h.d=0;left-=6}}if(h.u)busy=true}
+  if(!busy&&!job.units.length){if(window.opencode)tell({type:"done",ms:Math.round(performance.now()-job.t0),frames:job.frames,worst:Math.round(job.worst)});job=null}world.used=true}
+// Pictures a second: the app repaints its window for each one, so no more than 120, and 60 on a graphics card
+// that is already falling behind or while the chalk only waits.
+let shown=-99;const rest=()=>world&&world.head&&!job&&!eraser&&world.hand&&PACE<10&&performance.now()-world.since<9e4;
+function tick(now){if(now-shown<(job?job.slow>2?13:7.5:rest()&&!specks.length?13:7.5)){raf=requestAnimationFrame(tick);return}shown=now;raf=0;let busy=false;const dt=Math.min(.1,(now-before)/1000);before=now;if(eraser){busy=true;rub(now)}
+  else if(job){busy=true;const gap=now-job.last;job.last=now;job.frames++;if(gap>job.worst)job.worst=gap;if(gap>25)job.slow++;
+    // After a stall the chalk hurries for a few pictures; it never shows the whole missed stretch at once.
+    job.owed=Math.min(job.owed+Math.max(1,gap),400);job.beat=lerp(job.beat,Math.min(gap,120),.15);const step=Math.min(job.owed,job.beat*1.6+1);job.owed-=step;advance(step/1000*job.speed);if(job)for(const h of job.hands)if(h.at&&rnd()<.4*LOOK.dust)specks.push({x:h.at.x,y:h.at.y,vx:(rnd()-.5)*14,vy:6+rnd()*20,l:1,c:h.at.color})}
+  if(world&&!eraser&&!free&&(!world.head||world.moving)){const all=fit(world.box);if(Math.abs(all.k-cam.k)>.002||Math.abs(all.x-cam.x)>.4||Math.abs(all.y-cam.y)>.4){busy=true;const e=PACE>=10?1:1-Math.exp(-dt*9);cam={x:lerp(cam.x,all.x,e),y:lerp(cam.y,all.y,e),k:lerp(cam.k,all.k,e)}}}
+  specks=specks.filter(s=>(s.l-=.03)>0);for(const s of specks){s.x+=s.vx/60;s.y+=s.vy/60;s.vy+=1.4}if(specks.length)busy=true;
+  paint();if(busy||rest())loop()}
+
+// The tools are drawn once and then stamped: their soft shadow is dear to blur again for every picture.
+const TOOLS={};function tool(kind,color){const id=kind+color+D;if(TOOLS[id])return TOOLS[id];const big=kind==="wood"||kind==="rubber",Z=D*(big?1:1.5),R=big?84:80,c=mk(R*2*Z,R*2*Z),x=c.getContext("2d"),box=(a,b,w,h,r,f)=>{x.fillStyle=f;x.beginPath();x.roundRect(a,b,w,h,r);x.fill()},soft=(b,y,a)=>{x.shadowColor=a?`rgba(0,0,0,${a})`:"transparent";x.shadowBlur=b*Z;x.shadowOffsetY=y*Z};x.setTransform(Z,0,0,Z,R*Z,R*Z);
+  const shine=(a,b,w,h,r)=>{const g=x.createLinearGradient(0,b,0,b+h);g.addColorStop(0,"rgba(255,255,255,.5)");g.addColorStop(.45,"rgba(255,255,255,0)");g.addColorStop(1,"rgba(0,0,0,.25)");box(a,b,w,h,r,g)};
+  if(kind==="wood"){soft(14,6,.5);box(-46,-52,92,104,10,"#8b5e3c");soft(0,0,0);box(-46,30,92,24,6,"#d9d2c3")}
+  else if(kind==="rubber"){soft(12,5,.35);box(-46,-52,92,104,16,"#e58f9b");soft(0,0,0);box(-46,-52,92,58,[16,16,0,0],"#3f6fb5");shine(-46,-52,92,104,16)}
+  else if(kind==="chalk"){soft(9,5,.45);box(1,-6,54,12,[3,5,5,3],color);soft(0,0,0);shine(1,-6,54,12,[3,5,5,3])}
+  else{const m=kind==="marker",b=m?7:4.5,body=m?color:"#e9edf2";soft(8,5,.35);x.fillStyle=body;x.beginPath();x.moveTo(0,0);x.lineTo(m?9:13,-b*.62);x.lineTo(m?9:13,b*.62);x.fill();box(m?8:12,-b,56,b*2,[3,5,5,3],body);soft(0,0,0);shine(m?8:12,-b,56,b*2,[3,5,5,3]);x.fillStyle=m?"rgba(255,255,255,.82)":"#46525f";x.fillRect(m?26:12,-b,m?24:5,b*2);x.fillStyle=color;x.beginPath();x.moveTo(0,0);x.lineTo(5,-1.8);x.lineTo(5,1.8);x.fill()}
+  return TOOLS[id]={c,R}}
+const stamp=(kind,color,a,b,turn)=>{const t=tool(kind,color);vx.save();vx.translate(a,b);vx.rotate(turn);vx.drawImage(t.c,-t.R,-t.R,t.R*2,t.R*2);vx.restore()};
+let eraser=null;function wipe(then){eraser={t:0,last:performance.now(),then,keep:mk(world.out.width,world.out.height)};if(world.dirty)press(world);const x=eraser.keep.getContext("2d");x.filter="blur(7px)";x.globalAlpha=BOARDS[mode].back;x.drawImage(world.out,0,0);job=null;loop()}
+function rub(now){const e=eraser,B=world.box,w=B[2]-B[0],h=B[3]-B[1],rows=Math.ceil(h/120),spot=t=>{const r=Math.min(rows-1e-6,t*rows),i=r|0,f=r-i;return[B[0]+w*(i%2?1-f:f),B[1]+(i+.5)*h/rows+Math.sin(f*9)*14]};const dt=Math.min(.05,(now-e.last)/1000);e.last=now;
+  for(let k=0;k<5;k++){const a=spot(e.t);e.t=Math.min(1,e.t+dt/.4/5);const b=spot(e.t);for(const l of[world.raw,world.text,world.dust]){l.x.globalCompositeOperation="destination-out";l.x.globalAlpha=1;l.x.lineWidth=140;l.x.beginPath();l.x.moveTo(a[0],a[1]);l.x.lineTo(b[0],b[1]);l.x.stroke();l.x.globalCompositeOperation="source-over"}e.at=b}touch(...B);
+  if(e.t>=1){const c=board.getContext("2d");c.save();c.setTransform(D*cam.k,0,0,D*cam.k,-cam.x*cam.k*D,-cam.y*cam.k*D);c.drawImage(e.keep,B[0],B[1],w,h);c.restore();eraser=null;e.then()}}
+
+function paint(){vx.setTransform(1,0,0,1,0,0);vx.globalAlpha=1;vx.drawImage(board,0,0);if(!world)return;if(world.dirty)press(world);const B=world.box,w=B[2]-B[0],h=B[3]-B[1];vx.setTransform(D*cam.k,0,0,D*cam.k,-cam.x*cam.k*D,-cam.y*cam.k*D);vx.imageSmoothingQuality="high";
+  if(eraser){vx.globalAlpha=eraser.t;vx.drawImage(eraser.keep,B[0],B[1],w,h);vx.globalAlpha=1}
+  vx.globalAlpha=.8;vx.drawImage(world.dust.c,B[0],B[1],w,h);vx.globalAlpha=1;vx.drawImage(world.out,B[0],B[1],w,h);
+  for(const s of specks){vx.globalAlpha=s.l*.5;vx.fillStyle=s.c;vx.fillRect(s.x,s.y,1.3,1.3)}vx.globalAlpha=1;
+  if(job){for(const h of job.hands)if(h.at)stamp(LOOK.tool,h.at.color,h.at.x,h.at.y,h.at.side?.35:-.75)}
+  // The title is there and the agent is still writing the rest: the chalk waits beside it, about to go on.
+  else if(rest()){const t=(performance.now()-world.since)/1000,e=ease(Math.min(1,t/.5)),q=world.hand;stamp(LOOK.tool,q.color,q.x+e*(16+3*Math.sin(t*1.9)),q.y+e*(10+4*Math.sin(t*2.7)),-.75+e*.07*Math.sin(t*2.3))}
+  if(eraser&&eraser.at)stamp(LOOK.tool==="chalk"?"wood":"rubber","",eraser.at[0],eraser.at[1],.12)}
+
+// look closer: wheel to zoom, drag to move, double click to see it all
+view.addEventListener("wheel",e=>{e.preventDefault();if(!world)return;free=true;const k=clamp(cam.k*Math.exp(-e.deltaY*.0015),.2,3),wx=cam.x+e.offsetX/cam.k,wy=cam.y+e.offsetY/cam.k;cam={k,x:wx-e.offsetX/k,y:wy-e.offsetY/k};paint()},{passive:false});
+let drag=null;view.addEventListener("pointerdown",e=>{drag=[e.clientX,e.clientY];view.setPointerCapture(e.pointerId)});view.addEventListener("pointermove",e=>{if(!drag||!world)return;free=true;cam.x-=(e.clientX-drag[0])/cam.k;cam.y-=(e.clientY-drag[1])/cam.k;drag=[e.clientX,e.clientY];paint()});view.addEventListener("pointerup",()=>drag=null);view.addEventListener("dblclick",()=>{free=false;loop()});
+addEventListener("resize",resize);resize();
+// Out of sight (Settings open, another chat) the app throws the last picture away and waits for a new one, and a finished
+// drawing never makes one: the board came back empty. So it is painted again on return, a few times, as the app may still be
+// opening it. Not every host says that the page is back: a frame that took long to come says so too.
+let waking=0;function wake(){const now=performance.now();if(now-waking<250)return;waking=now;for(const ms of[0,120,400,1000])setTimeout(()=>requestAnimationFrame(()=>{if(!job&&!eraser)paint()}),ms)}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)wake()});
+(function watch(){const asked=performance.now();requestAnimationFrame(()=>{if(performance.now()-asked>400)wake();setTimeout(watch,500)})})();
+const tell=m=>{try{window.opencode&&window.opencode.postMessage(m)}catch(e){}};let lastPic=null;
+document.getElementById("t").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.do==="again"){if(lastPic)draw(lastPic,{})}else tell({type:b.dataset.do})});
+function look(m){if(!CHALKS[m]||m===mode)return false;mode=m;CHALK=CHALKS[m];LOOK=BOARDS[m];document.documentElement.style.setProperty("--i",LOOK.ui);document.body.style.background=BOARDS[m].a[1];resize();return true}
+const STOCK=JSON.parse(document.getElementById("stock").textContent),ruler=mk(1,1).getContext("2d");STOCK.measure=s=>{ruler.font="100px Hand";return ruler.measureText(s).width/100};
+const make=ENGINE(STOCK),laid=t=>make(t,clamp(W/H*.92,1.2,2.4));
+let heard=false;const hear=m=>{if(!m)return;heard=true;const turned=m.mode&&look(m.mode);if(m.pace)PACE=+m.pace;if("saved" in m){const b=document.querySelector("#t [data-do=save]");b.setAttribute("aria-pressed",String(!!m.saved));if(m.word){b.title=m.word;b.setAttribute("aria-label",m.word)}}if(m.words)for(const b of document.querySelectorAll("#t button")){const w=m.words[b.dataset.do];if(w){b.title=w;b.setAttribute("aria-label",w)}}
+  if(m.type==="mode"&&turned&&lastPic){
+    // The same drawing in the new colours, from the point where the chalk was: only a finished one appears finished.
+    const h=world&&world.head,done=job?job.spent/job.total:1;eraser=null;job=null;world=null;h?heading(lastPic):draw(lastPic,done<1?{}:{seconds:0});if(job&&done<1){advance(job.total*done);paint()}}
+  if(m.type==="head"||m.type==="draw")try{const t=performance.now(),pic=m.picture||laid(m.script);if(!pic.parts.length)throw new Error("nothing to draw");lastPic=pic;m.took=Math.round(performance.now()-t);const o={t,key:m.key,fresh:m.fresh,seconds:m.seconds,took:m.took};m.type==="head"?heading(pic,o):draw(pic,o)}catch(e){tell({type:"fail",key:m.key,error:String(e&&e.message||e)})}
+  if(m.type==="wipe"&&world)wipe(()=>{world=null;paint()})};
+addEventListener("opencode:message",e=>hear(e.detail));window.board=hear;
+// says it is ready until somebody answers: the first word can be said before anyone listens
+document.fonts.load("20px Hand").then(async()=>{const rest=ms=>new Promise(r=>setTimeout(r,ms)),try1="title Abc dé\nsub e\nrow\n  zone z brain blue: Z\n    card a zap: A | b\n    data b: B\n  steps\n    card c rocket: C\n    card e 🚀: E 🙂\n    card d: D\na -> b: 1 x\nb --> c: 2 y\ncallout a: hm\nkey k";
+  // a dress rehearsal nobody sees: the first use of every effect is slow on the graphics card
+  for(let i=0;i<3;i++)laid(try1);if(!heard){heading(laid("title Abc dé"),{});await rest(120)}if(!heard){draw(laid(try1),{seconds:.2});await rest(260)}if(!heard){eraser=null;job=null;heading(laid("title Fgh ñ"),{});await rest(90)}
+  if(!heard){world=job=eraser=null;specks=[];resize()}let n=0;const id=Math.random().toString(36).slice(2),k=setInterval(()=>{if(heard)clearInterval(k);else if(++n<600||n%20===0)tell({type:"ready",n,id})},100)});
+</script></body></html>

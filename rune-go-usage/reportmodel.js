@@ -317,8 +317,10 @@ M.measure = function measure(usage, metric, valuation) {
 M.providerSeries = function providerSeries(stats, count, metric, valuation, max) {
   const limit = max ?? 3;
   const byProvider = {};
+  const valid = new Array(count);
   for (let index = 1; index <= count; index++) {
     const bucket = stats[index - 1];
+    valid[index - 1] = isTable(bucket);
     if (isTable(bucket) && isTable(bucket.models)) {
       for (const usage of vals(bucket.models)) {
         const key = M.providerKey(usage.model.providerID);
@@ -334,8 +336,14 @@ M.providerSeries = function providerSeries(stats, count, metric, valuation, max)
   const all = [];
   for (const [key, values] of Object.entries(byProvider)) {
     let total = 0;
-    for (const v of values) {
-      total += v;
+    for (let i = 0; i < count; i++) {
+      // A bucket that failed to load is missing, not a day at zero.
+      if (!valid[i]) {
+        values[i] = null;
+      }
+      if (typeof values[i] === "number") {
+        total += values[i];
+      }
     }
     all.push({ key: key, values: values, total: total });
   }
@@ -351,8 +359,12 @@ M.providerSeries = function providerSeries(stats, count, metric, valuation, max)
       kept.push(series);
     } else {
       for (const [j, v] of series.values.entries()) {
-        other[j] += v;
-        otherTotal += v;
+        if (typeof v !== "number") {
+          other[j] = null;
+        } else if (other[j] !== null) {
+          other[j] += v;
+          otherTotal += v;
+        }
       }
     }
   }

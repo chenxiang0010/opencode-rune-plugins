@@ -94,7 +94,7 @@ function stampOf(info) {
  * draws them (the panel, its popover and dialog, "Summarize subagents").
  */
 function createFamily(hub, sessionId) {
-  const { server, layout, system, options, fetch, encode, rememberPrompt, rememberDetail } = hub;
+  const { layout, system, options, fetch, encode, rememberPrompt, rememberDetail } = hub;
 
   const self = {
     id: hub.tick(),
@@ -1189,7 +1189,6 @@ FamilyModule.new = function (ctx, options) {
 
   const hub = {
     options: options,
-    server: server,
     sessions: sessions,
     layout: ctx.GetService("Layout"),
     system: system,

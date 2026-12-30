@@ -9,6 +9,7 @@ const Utf8 = require("./utf8");
 // synchronous; only handlers that call the request-based Chat functions or Dialog.ConfirmAsync are `async`.
 
 const ui = require("@opencode/ui");
+const ConnectionsView = require("./connections-view");
 const Model = require("./model");
 const Chat = require("./chat");
 const Sprite = require("./sprite");
@@ -17,6 +18,7 @@ const Bloub = require("./bloub");
 const Motion = require("./motion");
 const Routines = require("./routines");
 const Workspace = require("./workspace");
+const SkillsView = require("./skills-view");
 
 let deps = null;
 
@@ -69,6 +71,7 @@ function editorsFor(bot) {
     description: make(bot.description ?? ""),
     instructions: make(bot.instructions ?? ""),
     memory: make(""),
+    profile: make(""),
     search: make(""),
     work: make(""),
     routineName: make(""),
@@ -77,9 +80,12 @@ function editorsFor(bot) {
     routineValue: make(""),
     noteName: make(""),
     noteBody: make(""),
+    skillSearch: make(""),
     skillName: make(""),
     skillDesc: make(""),
     skillBody: make(""),
+    clientId: make(""),
+    clientSecret: make(""),
   };
   editors.set(bot.id, set);
   return set;
@@ -131,7 +137,7 @@ function swatches(view, current, onPick) {
         border: (current ?? "").toLowerCase() === hex ? "border-strong" : "border-weak",
         role: "button",
         focusable: true,
-        label: hex,
+        label: deps.t("config.color") + " " + hex,
         onPress: () => {
           onPick(hex);
         },
@@ -177,10 +183,10 @@ function bloubStyle(picker, current, material) {
   if (Bloub.is(current)) {
     return Bloub.style(current);
   }
-  return picker.style ?? (material === "plush" ? "plush" : "flat");
+  return picker.style ?? (Bloub.STYLES.includes(material) ? material : "flat");
 }
 
-// The Material row belongs to the tab on screen: the six materials of Open Bot Avatar, or Bloub's Flat and Plush.
+// The Material row belongs to the tab on screen: the materials of Open Bot Avatar, or the styles of Bloub.
 // A Bloub's style is part of its avatar id, so changing it is a pick that keeps the bot's color.
 function materialChips(view, scope, current, material, onMaterial, onPick) {
   const picker = pickerOf(scope, current);
@@ -213,15 +219,20 @@ function familyTabs(picker) {
       }),
     );
   }
-  return ui.row({ key: "families", gap: 4 }, items);
+  return ui.row({ key: "families", w: "full", gap: 4, wrap: true }, items);
+}
+
+// The avatars to pick from, as many to a line as the panel has room for: it can be narrower than any fixed row.
+function tiles(items) {
+  return ui.row({ key: "tiles", w: "full", gap: 2, wrap: true }, items);
 }
 
 // Bloub tab: the shapes wearing the chosen expression, then the expressions. Plush adds the six characters before the
-// 14 shapes, and "own" (a character's own face) before the 16 expressions. A face change keeps the bot's color
+// 16 shapes, and "own" (a character's own face) before the 16 expressions. A face change keeps the bot's color
 // (onPick's second argument); another shape takes its own default color, as in Open Bot Avatar.
 function bloubPicker(current, style, color, onPick) {
   const plush = style === "plush";
-  const make = plush ? Bloub.Plush.id : Bloub.id;
+  const make = plush ? Bloub.Plush.id : (shape, expression) => Bloub.id(shape, expression, style);
   const bodies = plush ? Bloub.Plush.BODIES : Bloub.SHAPES;
   let body = null;
   let face = plush ? "own" : "neutral";
@@ -230,35 +241,28 @@ function bloubPicker(current, style, color, onPick) {
     body = plush ? parts.body : parts.shape;
     face = plush ? parts.face : parts.expression;
   }
-  const rows = [];
-  for (let i = 0; i < bodies.length; i += 7) {
-    const items = [];
-    for (let j = i; j < Math.min(i + 7, bodies.length); j++) {
-      const id = make(bodies[j], face);
-      const selected = bodies[j] === body;
-      items.push(
-        Sprite.node({
-          key: bodies[j],
-          avatar: id,
-          material: "flat",
-          color: selected ? color : Avatar.defaultColor(id),
-          state: "idle",
-          size: 34,
-          t: 0,
-          age: 0,
-          still: true,
-          selected,
-          label: Avatar.name(id),
-          help: Avatar.name(id),
-          onPress: () => {
-            // Same as Open Bot Avatar: another shape comes in its own color; the current one keeps the bot's.
-            onPick(id, selected);
-          },
-        }),
-      );
-    }
-    rows.push(ui.row({ key: "row" + i, gap: 2 }, items));
-  }
+  const items = bodies.map((shape) => {
+    const id = make(shape, face);
+    const selected = shape === body;
+    return Sprite.node({
+      key: shape,
+      avatar: id,
+      material: "flat",
+      color: selected ? color : Avatar.defaultColor(id),
+      state: "idle",
+      size: 34,
+      t: 0,
+      age: 0,
+      still: true,
+      selected,
+      label: Avatar.name(id),
+      help: Avatar.name(id),
+      onPress: () => {
+        // Same as Open Bot Avatar: another shape comes in its own color; the current one keeps the bot's.
+        onPick(id, selected);
+      },
+    });
+  });
   const faces = [];
   for (const next of plush ? Bloub.Plush.FACES : Bloub.EXPRESSIONS) {
     faces.push(
@@ -274,8 +278,8 @@ function bloubPicker(current, style, color, onPick) {
       }),
     );
   }
-  return ui.col({ key: "bloub-" + style, gap: 8 }, [
-    ui.col({ gap: 2 }, rows),
+  return ui.col({ key: "bloub-" + style, w: "full", gap: 8 }, [
+    tiles(items),
     ui.text(deps.t("avatar.expression"), { size: 12, color: "text-weak" }),
     ui.row({ gap: 4, wrap: true }, faces),
   ]);
@@ -291,40 +295,27 @@ function avatarGrid(view, scope, current, material, color, onPick) {
 }
 
 function gridBody(picker, style, current, material, color, onPick) {
-  {
-    if (picker.family === "bloub") {
-      return ui.col({ gap: 8 }, [familyTabs(picker), bloubPicker(current, style, color, onPick)]);
-    }
-    const rows = [];
-    const count = Model.AVATARS.length;
-    for (let i = 0; i < count; i += 6) {
-      const items = [];
-      for (let j = i; j < Math.min(i + 6, count); j++) {
-        const id = Model.AVATARS[j];
-        items.push(
-          Sprite.node({
-            key: id,
-            avatar: id,
-            material,
-            color: id === current ? color : Avatar.defaultColor(id),
-            state: "idle",
-            size: 34,
-            t: 0,
-            age: 0,
-            still: true,
-            selected: id === current,
-            label: Avatar.name(id),
-            help: Avatar.name(id),
-            onPress: () => {
-              onPick(id);
-            },
-          }),
-        );
-      }
-      rows.push(ui.row({ key: "row" + i, gap: 2 }, items));
-    }
-    return ui.col({ gap: 8 }, [familyTabs(picker), ui.col({ key: "oba", gap: 2 }, rows)]);
+  if (picker.family === "bloub") {
+    return ui.col({ w: "full", gap: 8 }, [familyTabs(picker), bloubPicker(current, style, color, onPick)]);
   }
+  const items = Array.from(Model.AVATARS, (id) => Sprite.node({
+    key: id,
+    avatar: id,
+    material,
+    color: id === current ? color : Avatar.defaultColor(id),
+    state: "idle",
+    size: 34,
+    t: 0,
+    age: 0,
+    still: true,
+    selected: id === current,
+    label: Avatar.name(id),
+    help: Avatar.name(id),
+    onPress: () => {
+      onPick(id);
+    },
+  }));
+  return ui.col({ w: "full", gap: 8 }, [familyTabs(picker), tiles(items)]);
 }
 
 // A multiline field only takes a press on its own text: the host draws the editor at its content height inside the
@@ -378,11 +369,14 @@ function options(prefix, ids) {
 // A destructive action asks twice: the first press arms the button for 4 s, the second runs it. Defined before every
 // section that uses it: a function declared further down is not in scope at render time (nil).
 const armed = new Map();
-function confirmButton(view, key, text, confirm, variant, disabled, run) {
+// With `icon` it is that icon until the first press, then the button that asks.
+function confirmButton(view, key, text, confirm, variant, disabled, run, icon) {
   const ready = armed.has(key) && clock() - armed.get(key) < 4;
-  return ui.button({
+  const look = icon != null && !ready ? { icon, label: text, help: text } : { text: ready ? confirm : text };
+  const build = icon != null && !ready ? ui.iconButton : ui.button;
+  return build({
     key,
-    text: ready ? confirm : text,
+    ...look,
     variant: ready ? "danger" : variant,
     disabled,
     onPress: async () => {
@@ -468,7 +462,7 @@ function headerBody(view, bot) {
       key: "preview",
       owner: "panel:" + bot.id,
       avatar: bot.avatarId,
-      material: bot.material ?? "solid",
+      material: Avatar.material(bot.material),
       color: bot.color,
       state,
       age,
@@ -492,7 +486,7 @@ function headerBody(view, bot) {
 }
 
 function profile(view, bot, ed) {
-  const material = bot.material ?? "solid";
+  const material = Avatar.material(bot.material);
   const forced = previewState.get(bot.id);
   const previewOptions = [{ value: "", label: deps.t("state.live") }];
   for (const state of Motion.STATES) {
@@ -777,38 +771,9 @@ function skillsSection(view, bot, ed) {
   }
   rows.push(...wide("ownSkills", deps.t("skills.own.title"), deps.t("skills.own.description"), ui.col({ gap: 6, w: "full" }, ownControls)));
   if (mode === "selected") {
-    const chosen = new Set(bot.skills ?? []);
     const [list, err] = Chat.skills(deps, skillsVersion);
-    const items = [];
-    for (const skill of list) {
-      if (typeof skill === "object" && skill !== null && typeof skill.id === "string") {
-        const id = skill.id;
-        items.push(
-          ui.checkbox({
-            key: id,
-            text: String(skill.name ?? id),
-            description: Model.preview(skill.description, 110),
-            checked: chosen.has(id),
-            onChange: (event) => {
-              const next = [];
-              for (const existing of bot.skills ?? []) {
-                if (existing !== id) {
-                  next.push(existing);
-                }
-              }
-              if (event.checked) {
-                next.push(id);
-              }
-              deps.saveBot(bot.id, { skills: next }, true);
-            },
-          }),
-        );
-      }
-    }
-    if (items.length === 0) {
-      items.push(ui.text(err ?? deps.t("skills.none"), NOTE));
-    }
-    rows.push(...wide("skillList", deps.t("skills.list"), deps.t("skills.list.description"), ui.col({ gap: 8, w: "full" }, items)));
+    const read = ["/api/skill", "/api/agent"].map((path) => deps.server.Resource(path, skillsVersion)).map(({ status, generation }) => status + ":" + generation).join("|");
+    rows.push(...wide("skillList", deps.t("skills.list"), deps.t("skills.list.description"), SkillsView.body(deps, view, bot, ed.skillSearch, list, Chat.skillRules(deps, skillsVersion), err, read)));
   }
   return ui.settingsList({ title: deps.t("skills.title") }, rows);
 }
@@ -919,7 +884,7 @@ function templateSection(bot) {
   ]);
 }
 
-function memoryRows(bot, query) {
+function memoryRows(view, bot, query) {
   const items = [];
   const memories = bot.memories ?? [];
   for (let index = memories.length - 1; index >= 0; index--) {
@@ -948,16 +913,22 @@ function memoryRows(bot, query) {
               deps.editMemory(bot.id, memory.id, { essential: event.checked === true });
             },
           }),
-          ui.iconButton({
-            key: "delete",
-            icon: "trash",
+          ui.button({
+            key: "share-" + memory.id,
+            text: deps.t("memory.share"),
+            help: deps.t("memory.share.help"),
             variant: "ghost",
-            label: deps.t("memory.delete"),
-            help: deps.t("memory.delete"),
+            size: "small",
             onPress: () => {
-              deps.editMemory(bot.id, memory.id, undefined);
+              const [saved, reason] = deps.shareMemory(bot.id, memory.id);
+              if (!saved && reason != null) {
+                memoryFailed(reason);
+              }
             },
           }),
+          confirmButton(view, "forget-" + bot.id + "-" + memory.id, deps.t("memory.delete"), deps.t("confirm.remove"), "ghost", false, () => {
+            deps.editMemory(bot.id, memory.id, undefined);
+          }, "trash"),
         ]),
       );
     }
@@ -968,11 +939,80 @@ function memoryRows(bot, query) {
   return ui.col({ gap: 4, w: "full" }, items);
 }
 
+// Shown wherever something could not go to the profile or to a memory.
+function memoryFailed(reason) {
+  const key = reason === "secret" ? "memory.secret" : reason === "full" ? "memory.profile.full" : "memory.pending.failed";
+  deps.toast.Show({ title: deps.t("toast.error"), description: deps.t(key), variant: "error" });
+}
+
+// What all the bots know about the user: the same list in every bot's Memory tab.
+function profileControl(view, ed) {
+  const add = () => {
+    const text = Model.trim(ed.profile.Text());
+    if (text === "") {
+      return;
+    }
+    const [saved, reason] = deps.addProfile(text, "manual");
+    if (saved || reason == null) {
+      ed.profile.SetText("");
+    } else {
+      memoryFailed(reason);
+    }
+  };
+  const rows = deps.profile().map((fact) =>
+    ui.row({ key: "profile-" + fact.id, w: "full", gap: 8, align: "center", py: 2 }, [
+      ui.text(fact.topic != null && fact.topic !== "" ? fact.topic + ": " + fact.text : fact.text, { size: 12, color: "text-base", wrap: true, grow: 1, minW: 0 }),
+      confirmButton(view, "profile-forget-" + fact.id, deps.t("memory.delete"), deps.t("confirm.remove"), "ghost", false, () => {
+        deps.removeProfile(fact.id);
+      }, "trash"),
+    ]),
+  );
+  return ui.col({ gap: 6, w: "full" }, [
+    ui.row({ gap: 8, w: "full", align: "center" }, [
+      ui.field({ key: "profile", editor: ed.profile, grow: 1, placeholder: deps.t("memory.placeholder"), onSubmit: add }),
+      ui.button({ key: "profileAdd", text: deps.t("memory.addButton"), variant: "neutral", onPress: add }),
+    ]),
+    ...(rows.length > 0 ? rows : [ui.text(deps.t("memory.profile.empty"), NOTE)]),
+  ]);
+}
+// Facts that wait for the user's yes, on top of the memories: their turn used outside tools.
+function pendingRows(bot) {
+  return (bot.pending ?? []).map((fact) =>
+    ui.row({ key: "pending-" + fact.id, w: "full", gap: 8, align: "center", py: 2 }, [
+      ui.col({ grow: 1, minW: 0, gap: 2 }, [
+        ui.text(fact.topic != null && fact.topic !== "" ? fact.topic + ": " + fact.text : fact.text, { size: 12, color: "text-base", wrap: true }),
+        ...(fact.shared === true ? [ui.text(deps.t("memory.profile"), MUTED)] : []),
+      ]),
+      ui.button({
+        key: "keep-" + fact.id,
+        text: deps.t("memory.pending.keep"),
+        variant: "neutral",
+        size: "small",
+        onPress: () => {
+          const [saved, reason] = deps.resolvePending(bot.id, fact.id, true);
+          if (!saved && reason != null) {
+            memoryFailed(reason);
+          }
+        },
+      }),
+      ui.button({
+        key: "drop-" + fact.id,
+        text: deps.t("memory.pending.drop"),
+        variant: "ghost",
+        size: "small",
+        onPress: () => {
+          deps.resolvePending(bot.id, fact.id, false);
+        },
+      }),
+    ]),
+  );
+}
+
 function memorySection(view, bot, ed) {
   const query = Model.trim(ed.search.Text()).toLowerCase();
   const memories = bot.memories ?? [];
   // Apart from the fields beside it: a keystroke in one of them builds the section, not up to hundreds of rows.
-  const rows = view.Memo("memories:" + bot.id, deps.version() + "|" + query, () => memoryRows(bot, query));
+  const rows = view.Memo("memories:" + bot.id, deps.version() + "|" + query, () => memoryRows(view, bot, query));
   const add = async () => {
     const text = Model.trim(ed.memory.Text());
     if (text !== "") {
@@ -987,6 +1027,7 @@ function memorySection(view, bot, ed) {
   return ui.settingsList(
     { title: deps.t("memory.title") },
     flatten([
+      wide("memoryProfile", deps.t("memory.profile"), deps.t("memory.profile.description"), profileControl(view, ed)),
       wide(
         "memoryAdd",
         deps.t("memory.add"),
@@ -996,6 +1037,9 @@ function memorySection(view, bot, ed) {
           ui.button({ text: deps.t("memory.addButton"), variant: "neutral", onPress: add }),
         ]),
       ),
+      (bot.pending ?? []).length > 0
+        ? wide("memoryPending", deps.t("memory.pending"), deps.t("memory.pending.description"), ui.col({ gap: 4, w: "full" }, pendingRows(bot)))
+        : [],
       wide(
         "memoryList",
         deps.t("memory.list", { count: memories.length }),
@@ -1950,18 +1994,15 @@ function legacyNotice(view, bot) {
 }
 
 // The panel's pages, as Rakazo's bot panel views (settings, routines) and OpenBot's agent settings tabs.
-const TABS = ["profile", "behavior", "memory", "routines", "team", "chat"];
+const TABS = ["profile", "behavior", "connections", "memory", "routines", "team", "chat"];
 
-// The call tab is last and only listed when init.js passed the optional call module (call/ loaded and answered).
-function tabsFor() {
-  return TABS;
-}
 let currentTab = "profile";
 
 // The text fields each tab draws: a memo around a field needs its version (view.js editorsVersion).
 const TAB_FIELDS = {
   profile: ["name", "description"],
-  behavior: ["instructions", "skillName", "skillDesc", "skillBody"],
+  behavior: ["instructions", "skillSearch", "skillName", "skillDesc", "skillBody"],
+  connections: [],
   memory: ["memory", "search", "noteName", "noteBody"],
   routines: ["routineName", "routinePrompt", "routineTime", "routineValue"],
   team: [],
@@ -1970,6 +2011,12 @@ const TAB_FIELDS = {
 
 function fieldsVersion(ed, tab) {
   return TAB_FIELDS[tab].map((name) => (typeof ed[name].Version === "function" ? ed[name].Version() : ed[name].Text())).join(",");
+}
+
+function forgetBot(id) {
+  editors.delete(id);
+  drafts.delete(id);
+  previewState.delete(id);
 }
 
 function render(view, bot, props) {
@@ -1998,7 +2045,7 @@ function render(view, bot, props) {
 
 function panelBody(view, bot, ed, read) {
   const tabs = [];
-  for (const id of tabsFor()) {
+  for (const id of TABS) {
     tabs.push(
       ui.button({
         key: id,
@@ -2009,6 +2056,8 @@ function panelBody(view, bot, ed, read) {
           currentTab = id;
           if (id === "routines") {
             deps.routines.Fire();
+          } else if (id === "connections") {
+            deps.connections.refresh();
           }
           deps.changed.Fire();
         },
@@ -2028,6 +2077,10 @@ function panelBody(view, bot, ed, read) {
     if (bot.owned === true) {
       sections.push(behavior(view, bot, ed));
       sections.push(skillsSection(view, bot, ed));
+    }
+  } else if (currentTab === "connections") {
+    if (bot.owned === true) {
+      sections.push(...ConnectionsView.section(deps, bot));
     }
   } else if (currentTab === "memory") {
     sections.push(knowledgeSection(view, bot, ed));
@@ -2049,6 +2102,7 @@ function panelBody(view, bot, ed, read) {
 
 const P = {
   init,
+  connectDialog: (view) => ConnectionsView.gallery(deps, view, editorsFor),
   wide,
   flatten,
   swatches,
@@ -2058,6 +2112,7 @@ const P = {
   modelOptions: modelOptionsList,
   permissionOptions,
   render,
+  forgetBot,
 };
 
 module.exports = P;

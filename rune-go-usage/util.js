@@ -89,7 +89,7 @@ function create(ctx) {
 
   f.percent = function percent(value) {
     if (value > 0 && value < 0.1) {
-      return "<0.1%";
+      return "<" + f.decimal(0.1, 1) + "%";
     }
     return f.decimal(value, 1) + "%";
   };

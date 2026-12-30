@@ -403,7 +403,8 @@ M.new = function create(ctx, deps) {
         let value = bucketCache[cacheKey];
         if (!value) {
           value = await stats(bucket.from, bucket.to, "none");
-          if (value && bucket.to < now - SETTLED) {
+          // A read that a refresh left behind must not fill the cache that refresh emptied.
+          if (value && bucket.to < now - SETTLED && !disposed && gen === state.localGen) {
             bucketCache[cacheKey] = value;
           }
         }
@@ -530,7 +531,16 @@ M.new = function create(ctx, deps) {
         forgetConsole();
       }
     } else {
-      remember("console-history", consoleLib.mergeHistory(history, consoleLib.parse(result.csv), range, result.updatedAt ?? system.Now()));
+      let rows = undefined;
+      try {
+        rows = consoleLib.parse(result.csv);
+      } catch (err) {
+        // Not the Console's CSV (an HTML error page, a changed format): say so instead of erasing history.
+        state.consoleError = "server";
+      }
+      if (rows !== undefined) {
+        remember("console-history", consoleLib.mergeHistory(history, rows, range, result.updatedAt ?? system.Now()));
+      }
     }
     changed.Fire();
   }
@@ -550,6 +560,10 @@ M.new = function create(ctx, deps) {
     forgetConsole();
     state.consoleKey = "";
     historyAsked = { version: undefined, at: 0 };
+    if (state.source !== "local" && state.range === "day") {
+      state.range = "week";
+      state.hover = undefined;
+    }
     return true;
   }
 
@@ -591,8 +605,12 @@ M.new = function create(ctx, deps) {
         claudeCode.want(folder, true);
       }
     }
+    // Past days can change too (a deleted session): a refresh reads every day again.
     clear(bucketCache);
     state.localKey = "";
+    // Abandon a load in flight so ensure() starts a fresh one instead of its stale result winning.
+    state.localGen += 1;
+    state.localLoading = false;
     changed.Fire();
   }
 
@@ -886,6 +904,10 @@ M.new = function create(ctx, deps) {
         forgetConsole();
         keyEditor.SetText("");
         state.source = "console";
+        if (state.range === "day") {
+          state.range = "week";
+        }
+        state.hover = undefined;
       } else {
         state.consoleError = result.error ?? "server";
       }
@@ -1019,7 +1041,11 @@ M.new = function create(ctx, deps) {
       const plotH = chart.HEIGHT - chart.PAD_TOP - chart.PAD_BOTTOM;
       const top = state.chartTop > 0 ? state.chartTop : 1;
       for (const s of series) {
-        const py = chart.PAD_TOP + plotH - ((s.values[hover - 1] ?? 0) / top) * plotH;
+        const value = s.values[hover - 1];
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          continue;
+        }
+        const py = chart.PAD_TOP + plotH - (value / top) * plotH;
         marker.push(
           ui.box(
             {
@@ -1042,8 +1068,13 @@ M.new = function create(ctx, deps) {
         ]),
       );
       const lines = [ui.text(labelOf(hover), { size: 11, weight: "medium", color: "text-strong" })];
+      let total = 0;
       for (const s of series) {
-        const v = s.values[hover - 1] ?? 0;
+        const v = s.values[hover - 1];
+        if (typeof v !== "number" || !Number.isFinite(v)) {
+          continue;
+        }
+        total += v;
         lines.push(
           ui.row({ gap: 6, align: "center" }, [
             mark(s.key, 12),
@@ -1053,7 +1084,6 @@ M.new = function create(ctx, deps) {
         );
       }
       if (series.length > 1) {
-        const total = series.reduce((sum, s) => sum + (s.values[hover - 1] ?? 0), 0);
         lines.push(
           ui.divider({ key: "gu-tip-line" }),
           ui.row({ gap: 6, align: "center" }, [
@@ -1142,13 +1172,11 @@ M.new = function create(ctx, deps) {
   function render(view, _props) {
     const _ = changed.Version() + hoverChanged.Version() + limits.changed.Version();
     const now = system.Now();
-    // The export counts whole UTC days: no past-24-hours view.
-    if (source() !== "local" && state.range === "day") {
-      state.range = "week";
+    if (!deps.visible || deps.visible()) {
+      ensure();
     }
-    ensure();
     const dir = directory();
-    const entry = limits.want(dir, Limits.FAST);
+    const entry = deps.visible && !deps.visible() ? limits.peek(dir ?? "") : limits.want(dir, Limits.FAST);
     const src = source();
     const consoleConnected = con.connected();
     const cat = catalog();
@@ -1208,10 +1236,16 @@ M.new = function create(ctx, deps) {
           ],
           (v) => {
             state.source = v;
+            // The export counts whole UTC days: no past-24-hours view.
+            if (v !== "local" && state.range === "day") {
+              state.range = "week";
+            }
+            state.hover = undefined;
           },
         ),
         segmented(view, "gu-range", state.range, rangeOptions, (v) => {
           state.range = v;
+          state.hover = undefined;
         }),
         segmented(
           view,
@@ -1224,6 +1258,7 @@ M.new = function create(ctx, deps) {
           ],
           (v) => {
             state.view = v;
+            state.hover = undefined;
           },
         ),
         ui.iconButton({
@@ -1810,6 +1845,24 @@ M.new = function create(ctx, deps) {
               label: f.t("display.showQuotaTitlebar"),
               onChange: (ev) => {
                 setDisplay({ showQuotaTitlebar: ev.checked === true });
+              },
+            }),
+          ),
+        ]),
+      );
+      options.push(
+        ui.settingsList({ key: "gu-display-plan", title: f.t("display.plan") }, [
+          ui.settingsRow(
+            { id: "plan-name", title: f.t("display.planName"), description: f.t("display.planName.description") },
+            ui.switch({
+              key: "gu-show-plan-name",
+              checked: prefs.planName === true,
+              label: f.t("display.planName"),
+              onChange: (ev) => {
+                setDisplay({ planName: ev.checked === true });
+                if (deps.plan) {
+                  deps.plan.refresh();
+                }
               },
             }),
           ),

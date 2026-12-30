@@ -10,20 +10,22 @@
 | **rune-wallpaper** | 给窗口铺一层半透明背景图，可换图、调浓淡 | 自研 |
 | **rune-new-session** | 加一个「新建会话到…」命令和快捷键，从所有服务器（含 WSL）的项目列表选目录开新会话，也能添加新项目或克隆 git 仓库 | 自研 |
 | **rune-bots** | 持久化 bot：连续聊天、头像、定时任务和记忆 | [anak1n-twelf/rune-bots](https://github.com/anak1n-twelf/rune-bots) |
+| **rune-betterui** | 给回复画原生交互卡片（图表、表格、表单、选择等），可选画板、表情回应和梗图 | [anak1n-twelf/rune-betterui](https://github.com/anak1n-twelf/rune-betterui) |
 
-rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
+rune-go-usage、rune-taskgraph、rune-bots、rune-betterui 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
 
 ## 社区插件同步
 
-两个社区插件抄进来时的上游基准如下，后续同步上游更新时对照这里；旧克隆仓库（带 .git）在 `%APPDATA%\rune-opencode.stable\plugins-upstream-backup`，可以直接 `git pull` 或和这里做 diff。
+四个社区插件抄进来时的上游基准如下，后续同步上游更新时对照这里；旧克隆仓库（带 .git）在 `%APPDATA%\rune-opencode.stable\plugins-upstream-backup`，可以直接 `git pull` 或和这里做 diff。
 
 | 本仓库目录 | 上游仓库 | 基准提交 |
 | --- | --- | --- |
-| rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `a2d45ff`（0.8.1） |
-| rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `dcc0e04`（0.7.0） |
-| rune-bots | https://github.com/anak1n-twelf/rune-bots | `173e246`（0.13.4） |
+| rune-go-usage | https://github.com/anak1n-twelf/opencode-rune-usage | `b668655`（0.10.1） |
+| rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `e702394`（0.7.1） |
+| rune-bots | https://github.com/anak1n-twelf/rune-bots | `af00802`（0.18.0） |
+| rune-betterui | https://github.com/anak1n-twelf/rune-betterui | `752924a`（0.13.1） |
 
-本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放；rune-bots 增加中英文提示词模板选择、隐藏 bot 会话与工作区 Agent 下拉、修复 EdgeDock 开关/启动提示，并应用 `bots-0.12.0-local-fixes` 本地补丁。
+本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放；rune-bots 增加中英文提示词模板选择、隐藏 bot 会话与工作区 Agent 下拉、修复 EdgeDock 开关/启动提示，并应用 `bots-0.12.0-local-fixes` 本地补丁；rune-betterui 精简掉 docs/test 并补中文语言包。
 
 ## rune-omo
 
@@ -75,6 +77,10 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 ## rune-taskgraph
 
 把当前屏幕上会话的子 agent 层级实时画成树或卡片图，从 `+` 菜单或命令面板打开。
+
+## rune-betterui
+
+在回复下面用原生卡片显示图表、表格、时间线、表单和选择项，用户的选择会作为下一条消息发回模型；设置页「BetterUI」可开关画板、表情回应和梗图，并可保存卡片、导入程序。
 
 ## 安装
 

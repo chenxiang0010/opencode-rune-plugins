@@ -1,0 +1,90 @@
+#:schema ../docs/official-plugin.schema.json
+id = "betterui"
+name = "BetterUI"
+version = "0.0.1"
+contract = "1.22"
+entry = "init.js"
+description = "Generative UI for Rune replies: a BetterUI program in a hidden <!--betterui --> comment renders under the reply as a native interactive card, side by side with the built-in Rune UI (metrics, real charts, tables, timelines, choice cards, suggestion chips and forms) with local state, and answers that come back as the user's next message."
+homepage = "https://github.com/anak1n-twelf/rune-betterui"
+# Rune 1.1.1 default-denies privileged host capabilities. For cards only Server.RequestAsync("POST", .../prompt) needs
+# one: server-write. Server.Resource/OnEvent, Sessions, Composer.Submitted, System.CopyText, Store, Images, Theme, App,
+# I18n, Toast, Contracts, Dialog, Popover, Layout and Console need none.
+# The board (off by default) needs embeds: its chalk is drawn in a page of its own, with nothing from the network.
+# The memes (off by default) need network, to ask GIPHY, and secrets, to keep the user's GIPHY key.
+capabilities = ["server-write", "embeds", "network", "secrets"]
+
+[[stores]]
+name = "blocks"
+scope = "session"
+
+[[stores]]
+name = "saved"
+scope = "global"
+
+[[stores]]
+name = "shared"
+scope = "session"
+
+[[stores]]
+name = "style"
+scope = "session"
+
+[[stores]]
+name = "styleDark"
+scope = "global"
+
+[[stores]]
+name = "styleLight"
+scope = "global"
+
+[[stores]]
+name = "board"
+scope = "global"
+
+[[stores]]
+name = "boardPace"
+scope = "global"
+
+[[stores]]
+name = "boardTall"
+scope = "global"
+
+[[stores]]
+name = "boardStyle"
+scope = "global"
+
+[[stores]]
+name = "boardTold"
+scope = "global"
+
+[[stores]]
+name = "reactions"
+scope = "global"
+
+[[stores]]
+name = "reactEmoji"
+scope = "global"
+
+[[stores]]
+name = "reactGif"
+scope = "global"
+
+[[stores]]
+name = "reactTold"
+scope = "global"
+
+[[stores]]
+name = "memes"
+scope = "global"
+
+[[stores]]
+name = "memesOff"
+scope = "global"
+
+[[stores]]
+name = "memesChance"
+scope = "global"
+
+[[stores]]
+name = "memesSeen"
+scope = "global"

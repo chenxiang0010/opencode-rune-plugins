@@ -86,7 +86,11 @@ M.svg = function svg(series, count, gridColor) {
   for (const s of series) {
     const points = [];
     for (let index = 1; index <= count; index++) {
-      points.push([x(index), y(s.values[index - 1] ?? 0)]);
+      const value = s.values[index - 1];
+      // Missing buckets (a failed day) are skipped instead of drawn at zero.
+      if (typeof value === "number" && Number.isFinite(value)) {
+        points.push([x(index), y(value)]);
+      }
     }
     paths.push({ line: model.monotonePath(points), points: points, color: s.color });
   }

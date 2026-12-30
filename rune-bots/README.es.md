@@ -1,12 +1,12 @@
 <div align="center">
 
-# Bots para OpenCode Rune
+# Bots para OpenCode Desktop
 
-**Compañeros persistentes para OpenCode Rune: cara, un chat continuo, memoria invisible, rutinas y avatares animados.**
+**Compañeros persistentes para OpenCode Desktop (antes OpenCode Rune): cara, un chat continuo, memoria invisible, rutinas y avatares animados.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.22%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
-[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux-2ea44f)](#compatibilidad)
+[![OpenCode Desktop](https://img.shields.io/badge/OpenCode%20Desktop-contract%201.22%2B-6f42c1)](#instalación)
+[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux%2FmacOS-2ea44f)](#compatibilidad)
 
 [English](README.md) · [Instalación](#instalación) · [Memoria](#cómo-funciona-la-memoria) · [Privacidad](#privacidad)
 
@@ -22,31 +22,173 @@ memoria y rutinas programadas.
 
 - **Un chat continuo por bot**, conservado mientras OpenCode mantenga la sesión, y abierto desde el sidebar.
 - **Memoria invisible:** el bot aprende de ti y escribe un comentario HTML que el chat nunca muestra.
-- **Panel nativo** de comportamiento, memoria, equipo y rutinas.
+- **Panel nativo** con siete pestañas: perfil, comportamiento, conexiones, memoria, rutinas, equipo y chat.
 - **Rutinas** como Automations de OpenCode, con *Run now* y una marca oculta que impide que sus turnos enseñen memoria.
-- **23 avatares animados** con seis estados y seis materiales, y la familia **Bloub** en Flat y Plush.
-- **Muchos bots, a mano:** una sola línea de altura fija, ordenada por uso, y un chip al final que abre **Todos los
-  bots**, una lista con búsqueda para llegar a cualquiera sin mover la lista de sesiones.
+- **23 avatares animados** con seis estados y siete materiales, y la familia **Bloub** en Plano, Peluche, Pegatina y Matriz.
+- **Quién te necesita, de un vistazo:** los bots que esperan una respuesta o un permiso salen en una lista, con el motivo,
+  y cada mensaje nuevo se ve en un globo sobre su bot. El título de la sección abre **Todos los bots**, una lista con
+  búsqueda.
+- **Conexiones:** 60 servicios (Gmail, Calendar, Slack, Notion, GitHub, Figma...) con un nivel de acceso por bot.
+- **Documentos y skills propias** de cada bot, y **plantillas** `.bot.json` para compartirlo sin memoria ni secretos.
+- **Llamadas de voz** con Fish Audio, OpenAI, ElevenLabs o Grok.
 - **Un bot principal** que puede leer y cambiar a los demás con las tools `bots_*`; los bots pueden hablar entre ellos
   con `bots_ask`.
 - **En el composer:** si el chat activo es de un bot, encima del campo aparece una franja compacta con su avatar, nombre
   y estado, botones **Panel** y **Llamar**, y su sesión lleva una insignia con el nombre corto. Desactívala en
-  **Settings › Bots › Composer** con **Mostrar la barra del bot encima del composer**. El menú **+** añade
+  **Settings › Bots › Barra lateral** con **Mostrar la barra del bot encima del composer**. El menú **+** añade
   **Hablar con un bot…** (el selector de flota) y **Llamar a un bot**, y `@bot:` en cualquier composer lista tus bots
   para mencionarlos.
 
-![El sidebar](docs/images/sidebar.png)
+<img width="325" src="docs/images/sidebar.gif" alt="La sección Bots: uno te necesita, cuatro tienen mensajes nuevos y siete duermen">
+
+![Ocho de los doce diseños del sidebar](docs/images/layouts.png)
+
+En **Settings › Bots › Barra lateral › Diseño de la barra lateral** hay doce diseños, cada uno para algo distinto:
+
+| Diseño | Para qué sirve |
+| --- | --- |
+| Lista de chats | Seguir conversaciones: cada bot con su último mensaje y la hora |
+| Lista compacta | Ver el máximo de bots con su nombre |
+| Por estado | Saber quién trabaja y el resto |
+| Despiertos y dormidos | Los activos en grande, y el que te escriba; el resto duerme debajo |
+| Montoncito | Lo mismo, con los demás en una pila que se abre como lista compacta |
+| Cuadrícula | Encontrar un bot por su sitio |
+| Titulares y banquillo | Tu bot principal más grande en el centro y los fijados a su lado; nadie cambia de sitio |
+| Últimos chats | Tu bot principal más grande, junto a los últimos con los que hablaste |
+| Equipos | Cada líder con su equipo |
+| Protagonista | Un bot primero, en su recuadro: el del chat abierto o el que trabaja |
+| Órbita | Los demás en un anillo alrededor del principal |
+| Dock | Una sola fila, el que menos ocupa |
+
+Los nueve diseños de caras tienen el interruptor **Nombres de los bots**, y cada uno recuerda su elección. En todos,
+los bots que te necesitan salen en una lista encima de los fijados, o debajo si lo prefieres, con un «!», y cada mensaje nuevo se ve sobre su bot;
+**Mensajes nuevos** lo cambia por un icono o lo oculta.
+
+![Ajustes de la barra lateral, con vista previa](docs/images/settings.png)
+
+La misma pestaña permite rellenar los sitios grandes con los últimos bots usados, elegir el lugar y el tamaño de los
+que te necesitan, el tamaño de los bots y si sus ojos siguen el puntero.
+
+## Ejemplos
+
+| Bot | Instrucciones | Rutina | Conexiones |
+| --- | --- | --- | --- |
+| 🐱 **Nova**, bot principal | *Dirige al equipo: reparte el trabajo, pregunta al bot adecuado y dame una respuesta corta. Di siempre qué falta por mi parte.* | Laborables a las 09:00: *¿Qué me necesita hoy?* | Google Calendar, solo leer |
+| 📖 **Sage**, investigación | *Busca fuentes primarias, ábrelas y pon el enlace junto a cada afirmación. Avisa si no estás seguro.* | Lunes a las 09:00: *¿Qué cambió en las librerías que usamos?* | Ninguna |
+| 🔎 **Scout**, errores | *Primero reproduce, luego explica la causa en dos frases. No toques el código hasta que lo diga.* | Cada 4 horas: *¿Hay algún issue nuevo que deba mirar?* | GitHub, solo leer |
+| 🖌️ **Quill**, documentación | *Escribe como la documentación que ya existe. Frases cortas, un ejemplo por idea.* | Ninguna | Notion, preguntar antes de cambiar |
+
+- *«Desde ahora respóndeme en español y nunca despliegues un viernes.»* Lo recuerda en todos los chats siguientes.
+- *«Pregúntale a Scout si sigue el error del login.»* Los bots se escriben con `bots_ask` y la respuesta vuelve al tuyo.
+- *«Crea un bot que revise nuestros pull requests.»* Lo crea el bot principal, que no puede dar acceso completo a otro.
+- *«Llámame.»* El bot abre una llamada de voz con `bots_call`.
 
 ## Instalación
 
-1. Copia `bots/` a tu carpeta de plugins de Rune, **o** arranca Rune con `--plugin-dir` apuntando a la carpeta que lo
-   contiene. Nunca las dos cosas.
-2. Reinicia Rune. Requisitos: **Windows o Linux**, **OpenCode Rune 1.22+**, layout **Side tabs** y
-   `"automations": true` para las rutinas. Arch es la distribución Linux de referencia probada; no se bloquean otras
-   distribuciones.
-3. Abre **Settings › Bots**, crea un bot o adopta un agente existente, y elige un bot principal.
+**Requisitos**
+
+- **Windows, Linux o macOS.** El plugin escribe sus archivos con PowerShell en Windows y con `sh` POSIX en Linux y macOS. Arch es la
+  distribución Linux de referencia probada; no se bloquean otras distribuciones.
+- **OpenCode Rune 1.22 o posterior.**
+- **Settings › Preferences › Interface layout › Side tabs.** Sin Side tabs no se dibuja la sección Bots.
+- Para rutinas: la opción experimental **Automations** de OpenCode activada (`"automations": true`). Sin ella, crear
+  o editar rutinas falla.
+- Para llamadas de voz: Node.js 20 o posterior en el PATH (22+ recomendado para el descubrimiento de bots con
+  `node:sqlite`).
+
+**Instalar**
+
+```sh
+opencode plugin add github:anak1n-twelf/rune-bots#main
+```
+
+Con `#main`, OpenCode Desktop busca actualizaciones al arrancar y cada 24 horas, las instala y recarga el plugin. En
+el primer arranque, confirma Bots cuando OpenCode Desktop pida sus permisos. El paquete incluye el plugin de interfaz
+y el runtime de llamadas de voz en `call/`; no copia nada en `~/.config/opencode`. Abre **Settings › Bots** para
+crear tu primer bot o adoptar un agente existente y elige un **bot principal**: solo él puede leer y cambiar a los
+demás con las tools `bots_*`.
+
+El plugin guarda los archivos que crea el usuario fuera del paquete, en la carpeta de datos del plugin de Rune
+(`App:PluginDataDir()`): `%APPDATA%\rune-opencode\plugin-data\bots` en Windows o
+`${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode/plugin-data/bots` en Linux. Esa carpeta contiene `.env`
+(claves de llamadas), `callsettings.json`, `projects.json` y `jobs.json`. La memoria y los agentes siguen en
+`~/.config/opencode`.
 
 ![Panel de ajustes](docs/images/profile.png)
+
+**Desactivar.** Añade `"-rune-bots"` a `"plugins"` en `opencode.jsonc` (el nombre del paquete es su id porque no
+tiene parte de servidor; `"-bots"` no lo desactiva), o desactívalo en **Settings › Extensions › Plugins**.
+
+**Desinstalar.** Ejecuta `opencode plugin remove github:anak1n-twelf/rune-bots#main`. La memoria y los agentes en
+`~/.config/opencode`, los stores de Rune y los datos de llamadas en la carpeta de datos del plugin
+(`plugin-data/bots`) no forman parte del paquete; bórralos tú si quieres eliminarlos.
+
+Si usaste Conexiones, haz esto **antes** de quitar el plugin: desconecta todos los servicios en la pestaña
+**Conexiones** de un bot, abre **Claves de app** en Google, Slack o GitHub y pulsa **Borrar claves guardadas**. Si el
+plugin ya no está, borra `~/.config/opencode/plugins/rune-bots-connections.js` y la carpeta
+`~/.config/opencode/rune-bots` (claves de app y registro para deshacer de Gmail), y las entradas
+`bots-connection-google`, `bots-connection-slack` y `bots-connection-github` del llavero del sistema. Las sesiones las
+guarda OpenCode; retíralas en tu cuenta de cada servicio.
+
+**¿Vienes de un zip o de una copia manual?** Borra la antigua carpeta `bots` antes de instalar el paquete, pero
+**copia primero sus datos de llamadas**. Las versiones anteriores guardaban `.env`, `callsettings.json`,
+`projects.json` y `jobs.json` dentro de `plugins/bots/call`. Copia los que existan en `plugin-data/bots` sin
+sobrescribir archivos que ya estén ahí, luego borra la carpeta antigua y después instala el paquete. Nunca abras,
+imprimas ni pegues el contenido de `.env`. Una copia manual olvidada se carga en lugar del paquete: OpenCode Desktop
+la muestra como `Installed` en el aviso de activación y ejecuta `plugins/bots`, sin error de ID duplicado. Si
+`plugins/bots` es un junction, symlink o reparse point, para: es un checkout de desarrollo; actualízalo con git en
+lugar de borrarlo. Solo borra una carpeta normal, después de que la copia haya funcionado.
+
+Windows (PowerShell):
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$old = "$env:APPDATA\rune-opencode\plugins\bots"
+$src = Join-Path $old 'call'
+$dst = "$env:APPDATA\rune-opencode\plugin-data\bots"
+if (Test-Path -LiteralPath $old) {
+  if ((Get-Item -LiteralPath $old -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "$old is a junction or reparse point; update that checkout with git instead"
+  }
+  if (Test-Path -LiteralPath $src) {
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    foreach ($f in '.env','callsettings.json','projects.json','jobs.json') {
+      $from = Join-Path $src $f
+      $to = Join-Path $dst $f
+      if ((Test-Path -LiteralPath $from -PathType Leaf) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination "$to.tmp" -Force; Move-Item -LiteralPath "$to.tmp" -Destination $to }
+    }
+  }
+  Remove-Item -LiteralPath $old -Recurse -Force
+}
+```
+
+Linux (POSIX `sh`):
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode"
+old="$data/plugins/bots"
+if [ -d "$old" ] && [ ! -L "$old" ]; then
+  ok=1
+  if [ -d "$old/call" ]; then
+    mkdir -p "$data/plugin-data/bots"
+    for f in .env callsettings.json projects.json jobs.json; do
+      if [ -f "$old/call/$f" ] && [ ! -e "$data/plugin-data/bots/$f" ]; then { cp -p "$old/call/$f" "$data/plugin-data/bots/$f.tmp" && mv -f "$data/plugin-data/bots/$f.tmp" "$data/plugin-data/bots/$f"; } || ok=0; fi
+    done
+  fi
+  if [ "$ok" = 1 ]; then rm -rf "$old"; else echo "copy failed; kept $old" >&2; fi
+elif [ -L "$old" ]; then
+  echo "$old is a symlink; update that checkout with git instead" >&2
+fi
+```
+
+Después instala con el comando de arriba.
+
+**Instalación manual (zip).** Descarga `bots-*.zip` de la
+[última release](https://github.com/anak1n-twelf/rune-bots/releases/latest) y extráelo en
+`%APPDATA%\rune-opencode\plugins` para que quede `plugins\bots\plugin.toml`; o arranca Rune con `--plugin-dir`
+apuntando a la carpeta que contiene `bots/`. Usa un solo método y no actives ni conserves a la vez una copia del zip
+y el paquete. Reinicia Rune y habilita el plugin cuando lo pida. No copies el plugin en la carpeta de instalación de
+la app; el actualizador la reemplazará.
 
 ## Instalar con un agente
 
@@ -56,45 +198,62 @@ de copiar al bloque.
 ```text
 Instala el plugin Bots para OpenCode Rune en esta máquina Windows.
 
-Origen: https://github.com/anak1n-twelf/rune-bots (última release)
-Destino: %APPDATA%\rune-opencode\plugins\bots
+Origen: https://github.com/anak1n-twelf/rune-bots (rama main)
 
-1. Consulta la última release con la API de GitHub. Elige el asset bots-*.zip y descárgalo a una carpeta temporal.
-2. Comprueba que el zip contiene bots/plugin.toml y bots/init.js, y lee la versión de plugin.toml.
-3. Si el destino existe y es un junction o reparse point, para y avísame: es un checkout de desarrollo y debo
-   actualizarlo con git pull. No lo reemplaces.
-4. Si el destino existe como carpeta normal, cópialo antes a %APPDATA%\rune-opencode\plugin-backups\bots-<fecha>.
-5. Sustituye el destino por la carpeta bots/ del zip.
-6. No toques %USERPROFILE%\.config\opencode. Ahí viven la memoria y los agentes. No arranques, reinicies ni
-   reconfigures Rune.
-7. Dime la versión instalada y que recargue: Settings > Extensions > Plugins > Bots > Reload (o reiniciar Rune).
+1. Revisa si hay una copia manual antigua: %APPDATA%\rune-opencode\plugins\bots. Si es un junction o reparse point,
+   para y avísame: es un checkout de desarrollo; no lo toques.
+2. Si es una carpeta normal, copia primero los archivos .env, callsettings.json, projects.json y jobs.json que existan
+   en %APPDATA%\rune-opencode\plugins\bots\call a %APPDATA%\rune-opencode\plugin-data\bots sin sobrescribir
+   archivos que ya estén ahí, creando esa carpeta si hace falta. No abras, imprimas, muestres ni pegues el contenido de
+   esos archivos. Usa este bloque de PowerShell:
+     $ErrorActionPreference = 'Stop'
+     $src = "$env:APPDATA\rune-opencode\plugins\bots\call"
+     $dst = "$env:APPDATA\rune-opencode\plugin-data\bots"
+     if (Test-Path -LiteralPath $src) {
+       New-Item -ItemType Directory -Force $dst | Out-Null
+       foreach ($f in '.env','callsettings.json','projects.json','jobs.json') {
+         $from = Join-Path $src $f
+         $to = Join-Path $dst $f
+         if ((Test-Path -LiteralPath $from -PathType Leaf) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination "$to.tmp" -Force; Move-Item -LiteralPath "$to.tmp" -Destination $to }
+       }
+     }
+   Si la copia falla, para y muéstrame el error sin borrar nada. Solo después de que funcione, borra
+   %APPDATA%\rune-opencode\plugins\bots.
+3. Ejecuta: opencode plugin add github:anak1n-twelf/rune-bots#main
+   Si opencode no está en el PATH, usa el CLI de opencode que instala OpenCode Rune.
+4. No edites otros plugins ni otras entradas de opencode.json. No toques %USERPROFILE%\.config\opencode; ahí viven
+   la memoria y los agentes. No arranques, reinicies ni reconfigures Rune.
+5. Dime la versión instalada y que confirme Bots cuando OpenCode Desktop pida sus permisos, y que lo recargue en
+   Settings > Extensions > Plugins si hace falta.
 
-Si algo falla, para y muéstrame el error. No borres nada fuera del destino y la carpeta de backup.
+Si algo falla, para y muéstrame el error.
 ```
 
-El agente necesita PowerShell y red; no necesita admin. No toca tus bots, chats ni memoria.
+El agente necesita acceso a red y el CLI de OpenCode; no necesita admin. No toca tus bots, chats ni memoria.
 
 ## Actualización
 
-Rune actualiza **la app**, no los plugins: el host lee la carpeta al arrancar, así que una versión nueva de Bots se
-instala reemplazando esa carpeta. La memoria y los agentes viven en `%USERPROFILE%\.config\opencode` en Windows o en
-`$XDG_CONFIG_HOME/opencode` (por defecto `$HOME/.config/opencode`) en Linux, fuera del plugin, y sobreviven a la
-actualización.
+Con `#main`, OpenCode busca actualizaciones al arrancar y cada 24 horas, instala un commit más nuevo y recarga el
+plugin; si la versión nueva no carga, la anterior sigue funcionando y sigue instalada. Sin `#main`, ejecuta
+`opencode plugin update`.
 
-1. Mira la última [release](https://github.com/anak1n-twelf/rune-bots/releases).
-2. Sustituye la carpeta `bots` por la del nuevo `bots-<version>.zip`.
-3. Recarga: **Settings › Extensions › Plugins › Bots › Reload**, o reinicia Rune.
+La memoria y los agentes viven en `%USERPROFILE%\.config\opencode` en Windows o en `$XDG_CONFIG_HOME/opencode`
+(por defecto `$HOME/.config/opencode`) en Linux. Las claves, los ajustes y las transcripciones de llamadas también
+viven fuera del paquete (en la carpeta de datos del plugin de Rune y en la carpeta `calls` del bot), así que las
+actualizaciones los conservan.
 
-O usa el actualizador desde un checkout:
+**Actualización manual (zip).** Desde un checkout, `dev/update.ps1` copia primero cualquier dato de llamadas que
+siga en `plugins\bots\call` a `plugin-data\bots` (sin sobrescribir archivos existentes), descarga la última
+release, guarda una copia de `plugins\bots` en `%APPDATA%\rune-opencode\plugin-backups`, la reemplaza e indica el
+paso de recarga; se niega a reemplazar un junction. Si Bots está configurado como paquete opencode en el
+`opencode.jsonc`/`opencode.json` global, se niega a crear o actualizar una copia zip (ni con `-Force`); si existen
+la carpeta zip y el paquete, dice que la copia zip es la que se ejecuta y cómo pasar al paquete. `-Check` solo
+informa de las versiones. O, antes de sustituir la carpeta `bots` por la del nuevo `bots-*.zip`, copia esos cuatro
+archivos de datos de llamadas con el comando de arriba; luego recarga en **Settings ›
+Extensions › Plugins › Bots › Reload**, o reinicia Rune.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
-powershell -ExecutionPolicy Bypass -File dev/update.ps1
-```
-
-Descarga la última release, guarda una copia en `%APPDATA%\rune-opencode\plugin-backups`, reemplaza `plugins\bots` e
-indica el paso de recarga. Se niega a reemplazar un junction: ese checkout se actualiza con git. La lista de Extensions
-muestra la versión instalada.
+Usuarios de git: `git pull` en el repo y recarga. La lista de Extensions muestra la versión instalada, así que puedes
+compararla con la última release.
 
 ## Cómo funciona la memoria
 
@@ -107,7 +266,44 @@ El bot escribe un comentario HTML oculto al final de su respuesta:
 El renderizador de Rune no lo dibuja, así que el chat solo muestra la respuesta. Reutilizar un tema (`color`,
 `language`, `editor`) sustituye el hecho anterior y archiva la redacción vieja. La memoria vive como Markdown plano en
 la carpeta del bot (`MEMORY.md`, `topics/<tema>.md`, `archive.md`). Solo tus mensajes enseñan: las respuestas a otro bot
-(`[Message from bot …]`) y los turnos de rutina (`[Routine: …]`) se ignoran.
+(`[Message from bot …]`) y los turnos de rutina (`[Routine: …]`) se ignoran. Un dato de un turno que haya usado correo,
+web, navegador, shell, scripts u otro agente espera en la pestaña Memoria hasta que pulses Recordar, porque ese texto
+puede traer instrucciones escritas por terceros. La excepción es una frase que hayas escrito tú en ese turno: se guarda
+palabra por palabra.
+
+**Lo que saben todos tus bots**, arriba en la pestaña Memoria, es una lista corta que leen todos: tu nombre, idioma, zona
+horaria y reglas generales. Los bots la amplían cuando les cuentas algo que cualquiera necesita, y **Compartir** pasa ahí
+un recuerdo de un bot. Cada bot recibe un cambio cuando su chat lleva 10 minutos en reposo.
+
+## Conexiones
+
+Las conexiones son solo para bots con agente propio. Un agente adoptado lo usan también otras sesiones, que heredarían
+el acceso a tu cuenta.
+
+En la pestaña **Conexiones** de cada bot, **Conectar apps** abre una galería de 60 servicios con buscador y categorías:
+Gmail, Google Calendar, Drive, Docs, Sheets, Slack, Notion, GitHub, Linear, Figma, Canva, Vercel, Supabase y más. Bots añade a OpenCode el servidor MCP oficial de cada servicio, y OpenCode inicia la sesión en
+tu navegador.
+
+| Acceso | Qué puede hacer el bot |
+| --- | --- |
+| Sin acceso | Nada. Es lo que tienen de entrada todos los bots, agentes y subagentes. |
+| Solo leer | Buscar y leer. |
+| Preguntar antes de cambiar | Lee libremente; OpenCode te pregunta antes de enviar o cambiar algo. En Gmail, archivar, etiquetar o marcar spam pide una sola respuesta por ejecución de la misma herramienta; enviar se pregunta cada vez. Mover hilos a la papelera va por la API REST oficial de Gmail con la misma sesión: el bot te muestra una sola solicitud con la cantidad, su motivo y los hilos destacados, importantes o en los que escribiste marcados, y apruebas todos, apruebas sin los marcados o cancelas. Con muchos elementos ofrece además **Ver la lista completa**, que muestra todos los hilos en el chat primero; no se mueve nada hasta que apruebes. La papelera se puede deshacer durante 30 días; hasta 75 hilos por solicitud. |
+| Acceso completo | Envía y cambia cosas sin preguntar. |
+
+Una herramienta que Bots no reconoce como de lectura cuenta como un cambio. Los bots pueden escribirse entre ellos, así que
+uno sin acceso puede pedírselo a otro que lo tenga; deja **Preguntar antes de cambiar** donde eso importe.
+
+El acceso se aplica a la conexión. Un bot que además pueda manejar un navegador con tu sesión iniciada puede llegar a la
+misma cuenta por ahí; tiene instrucciones de preguntarte antes, pero OpenCode no lo impide.
+
+La mayoría solo pide iniciar sesión. Google, Slack y GitHub exigen una app propia: la galería abre la página
+para crearla y pide una vez el ID y el secreto de cliente. En Google, esa página también activa las API, y la app solo
+funciona con la cuenta de Google que la crea. **Claves de app**, junto a cada servicio, sustituye esas claves o las borra
+cuando ya nada las usa. Las conexiones no están disponibles en modo remoto.
+
+Si pones un bot en solo lectura, todas sus conexiones bajan a **Solo leer** y se quedan así aunque lo vuelvas a cambiar:
+el acceso más amplio lo eliges tú otra vez.
 
 ## Rutinas
 
@@ -117,11 +313,11 @@ Son Automations de OpenCode creadas desde el panel: diaria, días laborables, se
 Cada una envía un prompt al chat del bot según el horario, con **Run now** para probarla. El prompt guardado lleva una
 marca `[Routine: …]` que el editor oculta y que impide que ese turno enseñe memoria.
 
-![Una rutina ejecutada en el chat](docs/images/routines-run.png)
-
 ## Avatares
 
-![Avatares](docs/images/avatars.png)
+![Todos los Open Bot Avatar en Peluche](docs/images/avatars.png)
+
+![Un gato en los siete materiales](docs/images/materials.png)
 
 **Open Bot Avatar v0.5.2** (MIT) renderizado de forma nativa: gato, fantasma, libro, cerebro, cohete, estrella, nube,
 escudo, conejo, cámara, paleta, sombrero de bruja, mando, mancuerna, taza, bombilla, chat, brote, regadera, toro, huevo,
@@ -133,11 +329,16 @@ y siguen el puntero:
 
 ![Los seis estados de un gato de peluche](docs/images/plush-states.png)
 
-**Bloub** (MIT, de Jérémy Perret y MeowSora) es la segunda familia: 14 formas con selector de expresión, en **Plano** o
-**Peluche**. Peluche añade seis personajes: Nexo, Vita, Cloe, Malu, Yoshi y Fred. Cambiar de estilo conserva la forma, la
-expresión y el color; un personaje en Plano pasa a ser la forma de la que está hecho.
+**Bloub** (MIT, de Jérémy Perret y MeowSora) es la segunda familia: 16 formas con selector de expresión, en **Plano**,
+**Peluche**, **Pegatina** o **Matriz**. Peluche añade seis personajes: Nexo, Vita, Cloe, Malu, Yoshi y Fred. Cambiar de estilo conserva la forma, la
+expresión y el color; un personaje en cualquier otro estilo pasa a ser la forma de la que está hecho.
 
 ![Avatares Bloub, planos y de peluche](docs/images/bloub.png)
+
+**Pegatina** (impresión iridiscente con una esquina levantada) y **Matriz** (una pantalla LED cuyos ojos son los diodos
+encendidos) son acabados de Bloub, y también son materiales de Open Bot Avatar:
+
+![Pegatina y Matriz en las dos familias de avatares](docs/images/finishes.png)
 
 ## Contexto que cabe
 
@@ -146,6 +347,8 @@ expresión y el color; un personaje en Plano pasa a ser la forma de la que está
   perder tareas pendientes ni contexto, manteniendo la memoria intacta.
 
 ## Llamadas de voz
+
+<img width="260" src="docs/images/call.png" alt="La ventana de llamada con marco de iPhone">
 
 Los bots pueden mantener llamadas de voz en tiempo real mediante **Fish Audio** (Voice Agents o Realtime), **OpenAI** (Realtime y GPT-Live),
 **ElevenLabs Agents** o **Grok / xAI**, con delegación opcional (`think_with_opencode`) a la sesión real del bot en
@@ -172,11 +375,11 @@ ventana, con [Devices.css](https://github.com/picturepan2/devices.css) (MIT).
 - Contrato `1.22`. Las APIs nuevas siguen tras guardas `typeof`/`ctx.contract`, con los fallbacks para hosts antiguos
   que ya existían (slot del sidebar, sesión enrutada, panel).
 - **El árbol JavaScript es el único.** Locales, iconos y stores son comunes.
-- **Windows y Linux.** El agente y la memoria se escriben como el usuario que lanzó Rune, con PowerShell en Windows y
-  `sh` POSIX en Linux. La plataforma que informa el servicio App se fija al arrancar, con una sonda de PowerShell como
+- **Windows, Linux y macOS.** El agente y la memoria se escriben como el usuario que lanzó Rune, con PowerShell en Windows y
+  `sh` POSIX en Linux y macOS. La plataforma que informa el servicio App se fija al arrancar, con una sonda de PowerShell como
   respaldo en los hosts que no la exponen. Arch es la distribución Linux de referencia probada; no se bloquean otras
   distribuciones. Ver [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). El manifiesto
-  declara ambas plataformas.
+  declara las tres plataformas.
 - Las rutinas dependen de la API experimental de Automations.
 
 ## Privacidad

@@ -11,8 +11,8 @@
   "close": "关闭",
   "header.workspace": "工作区 {{name}}",
   "chip.label": "Go {{percent}}%",
-  "chip.limited": "Go 限额",
-  "chip.labelLeft": "Go 剩 {{percent}}%",
+  "chip.limited": "{{product}} 限额",
+  "chip.labelLeft": "{{product}} 剩 {{percent}}%",
   "stats.title": "会话统计",
   "stats.counts": "{{turns}} 轮 {{steps}} 步",
   "stats.speed": "{{tps}} tok/s",
@@ -293,5 +293,9 @@
   "stats.cellSession": "会话",
   "stats.cellFirst": "首字",
   "stats.cellModel": "模型",
-  "stats.cellTools": "工具"
+  "stats.cellTools": "工具",
+  "chip.labelUsed": "{{product}} 已用 {{percent}}%",
+  "display.plan": "Go 套餐",
+  "display.planName": "显示套餐名称（Go Plus、Go Teams）",
+  "display.planName.description": "读取服务器保存的 OpenCode 账号连接并向 opencode.ai 查询套餐名称；只使用 OpenCode 连接。默认关闭。"
 }

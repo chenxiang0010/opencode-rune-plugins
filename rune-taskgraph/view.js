@@ -385,7 +385,7 @@ View.new = function (deps) {
   }
   function derive(s, family, tree, sessionId, width) {
     const p = prefs();
-    const key = `${foldVer}:${deps.prefs.Version()}:${Math.floor(width / 8)}:${sessionId}`;
+    const key = `${foldVer}:${deps.prefs.Version()}:${width}:${sessionId}`;
     if (key === s.derivedKey && tree === s.derivedTree) {
       return s.layout;
     }
@@ -820,6 +820,12 @@ View.new = function (deps) {
       bumpCamera();
     }
   }
+  /** A wheel coordinate: 0 is a real edge, only a missing or unusable value falls back. */
+  function wheelAt(value, fallback) {
+    if (value === undefined || value === null || value === "") return fallback;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  }
   function onScroll(s, event) {
     if (!isTable(event)) {
       return;
@@ -832,7 +838,7 @@ View.new = function (deps) {
       return;
     }
     if (event.alt) {
-      zoomAt(s, Math.exp(dy * WHEEL_ZOOM), Number(event.x) || s.shown.w / 2, Number(event.y) || s.shown.h / 2, false);
+      zoomAt(s, Math.exp(dy * WHEEL_ZOOM), wheelAt(event.x, s.shown.w / 2), wheelAt(event.y, s.shown.h / 2), false);
       return;
     }
     holdCamera(s);

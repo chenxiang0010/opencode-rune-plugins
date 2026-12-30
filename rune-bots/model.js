@@ -34,12 +34,14 @@ const Utf8 = require("./utf8");
  * @property {{text: string, at: number}[]} [history]
  * @property {string} [model]
  * @property {string} [permission]      "ask" | "readonly" | "full"
+ * @property {Record<string, string>} [connections]  service id -> "read" | "ask" | "full"; absent is off
  * @property {string} [skillsMode]      "all" | "selected"
  * @property {string[]} [skills]
  * @property {boolean} [canTalk]
  * @property {Memory[]} [memories]
  * @property {{id: string, text: string, topic?: string, origin: string, at: number}[]} [archive]
  * @property {string} [memoryCursor]
+ * @property {Array<{ id: string, text: string, topic?: string, at: number }>} [pending]
  * @property {{id: string, text: string, done?: boolean, at?: number}[]} [openWork]
  * @property {string} [handoff]
  * @property {number} [handoffAt]
@@ -48,9 +50,21 @@ const Utf8 = require("./utf8");
  */
 
 const Prompts = require("./base_prompts");
+const Connections = require("./connections");
 const Bloub = require("./bloub");
 
 const M = {};
+
+// A template comes from someone else's file: its colour ends up inside SVG and YAML text and its material picks a
+// drawing function, so only a plain #rrggbb and a known material pass.
+function templateColor(value) {
+  return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value) ? value : "";
+}
+function templateMaterial(value) {
+  const Avatar = require("./avatar");
+  const material = typeof value === "string" ? Avatar.material(value) : "solid";
+  return Avatar.MATERIALS.includes(material) ? material : "solid";
+}
 
 // The Open Bot Avatar rigs the plugin carries (MIT, Dominik Scholz); the same ids as oba_rigs.js.
 M.AVATARS = [
@@ -244,6 +258,7 @@ M.withLists = function withLists(bot) {
   const copy = { ...bot };
   copy.memories = M.toList(bot.memories);
   copy.archive = M.toList(bot.archive);
+  copy.pending = M.toList(bot.pending);
   copy.openWork = M.toList(bot.openWork);
   copy.skills = M.toList(bot.skills);
   copy.history = M.toList(bot.history);
@@ -358,6 +373,17 @@ M.textOf = function textOf(message) {
   return "";
 };
 
+// Tools that only touch the user's own workspace. A turn that used anything else (mail, web, browser, shell, scripts,
+// another agent) may carry text somebody else wrote, which must not become a memory.
+const LOCAL_TOOLS = ["read", "glob", "grep", "list", "edit", "write", "patch", "apply_patch", "todowrite", "todoread", "question", "skill"];
+M.usedOutsideTools = function usedOutsideTools(message) {
+  if (!isTable(message)) {
+    return false;
+  }
+  return ["content", "parts"].some((field) => isTable(message[field]) && Object.values(message[field]).some(
+    (part) => isTable(part) && part.type === "tool" && !LOCAL_TOOLS.includes(String(part.name ?? part.tool ?? ""))));
+};
+
 M.roleOf = function roleOf(message) {
   if (!isTable(message)) {
     return "";
@@ -451,6 +477,136 @@ M.looksLikeSecret = function looksLikeSecret(text) {
   return false;
 };
 
+// The place of the first message a memory review has not read. By place, not by comparing ids: an automation's message
+// (msg_aut_…) sorts after every normal id, so a cursor left on one would hide all that follows. When the cursor is not
+// in this window, an automation's says nothing about order and the whole window is read again.
+M.unreadFrom = function unreadFrom(messages, cursor) {
+  if (typeof cursor !== "string" || cursor === "") {
+    return 0;
+  }
+  const ids = messages.map((message) => (isTable(message) ? String(message.id ?? "") : ""));
+  const at = ids.indexOf(cursor);
+  if (at !== -1) {
+    return at + 1;
+  }
+  if (cursor.startsWith("msg_aut_")) {
+    return 0;
+  }
+  const next = ids.findIndex((id) => !id.startsWith("msg_aut_") && id > cursor);
+  return next === -1 ? ids.length : next;
+};
+
+// Facts from a turn that used outside tools wait here for the user's yes: they never reach the prompt or MEMORY.md
+// before it. Returns the next list, or undefined when there is nothing to ask (known, secret, or a line of the user's).
+M.PENDING_LIMIT = 20;
+M.queueFact = function queueFact(bot, text, topic, profile) {
+  const [memories] = M.remember(profile ?? bot.memories ?? [], [], text, "automatic", topic);
+  if (memories == null) {
+    return undefined;
+  }
+  const pending = bot.pending ?? [];
+  const clean = cutBytes(M.oneLine(text), 500);
+  if (pending.some((fact) => sameText(fact.text, clean))) {
+    return undefined;
+  }
+  const kept = pending.filter((fact) => topic == null || fact.topic !== topic);
+  const next = { id: M.newId("ask-"), text: clean, topic, at: M.now() };
+  if (profile != null) {
+    next.shared = true;
+  }
+  return [...kept, next].slice(-M.PENDING_LIMIT);
+};
+
+// What every bot of the user knows about them: name, language, time zone, general rules. It is in every agent file, so
+// it is small, and a fact that does not fit is refused instead of pushing another one out.
+M.PROFILE_LIMIT = 1000;
+M.profileOf = function profileOf(prefs) {
+  return M.toList(isTable(prefs) ? prefs.profile : undefined).filter((fact) => isTable(fact) && typeof fact.text === "string");
+};
+// Returns [profile, reason] like remember, with "full" too.
+M.rememberProfile = function rememberProfile(profile, text, origin, topic) {
+  const [next, , reason] = M.remember(profile, [], text, origin, topic);
+  if (next == null) {
+    return [undefined, reason];
+  }
+  const bytes = next.reduce((sum, fact) => sum + M.lineBytes(fact), 0);
+  return bytes > M.PROFILE_LIMIT ? [undefined, "full"] : [next, undefined];
+};
+// What a bot learned on its own about a topic the profile now answers. Returns { memories, archive }, or undefined.
+M.withoutTopic = function withoutTopic(bot, topic) {
+  const old = (bot.memories ?? []).filter((memory) => topic != null && memory.topic === topic && memory.origin !== "manual");
+  if (old.length === 0) {
+    return undefined;
+  }
+  const archive = [...(bot.archive ?? [])];
+  old.forEach((memory) => pushArchive(archive, memory));
+  return { memories: bot.memories.filter((memory) => !old.includes(memory)), archive };
+};
+// Names what a bot's agent file was written with: the wording of its memory rules and the profile. When it differs from
+// the one kept in the bot's record, the file is out of date. Raise the number when agentBody's memory rules change.
+M.PROMPT_VERSION = 2;
+M.promptStamp = function promptStamp(profile) {
+  let hash = 5381;
+  for (const character of profile.map((fact) => M.factLine(fact)).join("\n")) {
+    hash = (hash * 33 + character.codePointAt(0)) % 4294967296;
+  }
+  return String(M.PROMPT_VERSION) + "-" + String(profile.length) + "-" + hash.toString(36);
+};
+
+// Compares what was typed, not how: case, spaces and punctuation do not count.
+function spoken(text) {
+  return " " + text.toLowerCase().replace(/[\s"'`“”‘’«»*_.,;:!?¡¿()\[\]…-]+/g, " ").trim() + " ";
+}
+// The whole sentence the user typed around `quote`, or undefined. Only this may be remembered without asking after a
+// turn with outside tools: it is the user's own text, never the bot's wording, and never half a sentence ("approve it"
+// out of "never approve it"). Pasted blocks and quoted lines are somebody else's.
+M.userWords = function userWords(quote, said) {
+  if (typeof quote !== "string" || typeof said !== "string") {
+    return undefined;
+  }
+  const wanted = spoken(quote);
+  if (wanted.trim().length < 6 || !wanted.trim().includes(" ")) {
+    return undefined;
+  }
+  const typed = said
+    .replace(/<(pasted_content|system-reminder|system-update)\b[\s\S]*?(?:<\/\1[^>]*>|$)/gi, "\n")
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n")
+    .replace(/([.!?…])\s+/g, "$1\n");
+  for (const line of typed.split("\n")) {
+    const sentence = M.oneLine(line);
+    if (!sentence.startsWith(">") && spoken(sentence).includes(wanted)) {
+      return byteLen(sentence) <= 300 ? sentence : undefined;
+    }
+  }
+  return undefined;
+};
+// One written fact: "[everyone ]topic: the fact[ | "the user's words"]". "remember topic: location: lives in X" copies
+// the word "topic" from the instructions: the real key comes after it. A line that only quotes the format
+// ("topic: the fact") is no fact. Returns { topic, text, quote?, shared? }, or undefined.
+function writtenFact(line) {
+  const quoted = /^([\s\S]*?)\s*\|\s*["“«]([\s\S]+)["”»]$/.exec(line);
+  const plain = quoted !== null ? quoted[1] : line;
+  const all = /^everyone\s+([A-Za-z][A-Za-z0-9\-]*:\s[\s\S]*)$/i.exec(plain);
+  const clean = all !== null ? all[1] : plain;
+  if (clean === "" || byteLen(clean) > 500) {
+    return undefined;
+  }
+  let [topic, written] = M.splitTopic(clean);
+  if (topic === "topic") {
+    [topic, written] = M.splitTopic(written);
+  }
+  if (/^(?:the fact|fact|\.\.\.|…)$/i.test(written)) {
+    return undefined;
+  }
+  const fact = { topic, text: written };
+  if (quoted !== null) {
+    fact.quote = quoted[2];
+  }
+  if (all !== null) {
+    fact.shared = true;
+  }
+  return fact;
+}
 // Facts the bot asked to remember. The old <remember topic="editor">fact</remember> (or <remember>editor: fact</remember>)
 // is still read; the new <!-- remember editor: fact --> comment is read too.
 // Returns [{ topic, text }, ...]. The tag name is matched in any case, so Remember/REMEMBER parse like <remember>.
@@ -476,9 +632,9 @@ M.rememberTags = function rememberTags(text) {
     const content = /^remember[ \t\n\v\f\r]+([\s\S]+)$/i.exec(M.oneLine(m[1]));
     if (content !== null) {
       const clean = M.oneLine(content[1]);
-      if (clean !== "" && byteLen(clean) <= 500) {
-        const [topic, written] = M.splitTopic(clean);
-        out.push({ topic, text: written });
+      const fact = writtenFact(clean);
+      if (fact !== undefined) {
+        out.push(fact);
       }
     }
   }
@@ -490,6 +646,35 @@ M.stripRemember = function stripRemember(text) {
   let out = text.replace(/<remember[\s\S]*?\s*>[\s\S]*?<\/remember\s*>/gi, "");
   out = out.replace(/<!--\s*remember\s+[\s\S]*?-->/gi, "");
   return M.trim(out);
+};
+
+// Markdown reduced to one plain line, for a preview.
+M.plainLine = function plainLine(text) {
+  return M.oneLine(M.stripRemember(text ?? "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/^[ \t]*(```|~~~).*$/gm, " ")
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+    .replace(/^[ \t]*(#{1,6}|>|[-*+])[ \t]+/gm, "")
+    .replace(/\*\*|__|`/g, "")).replace(/ {2,}/g, " ");
+};
+
+// The newest thing said in a chat, by the user or by the bot: { id, text, mine, at }, or null. Messages from other bots,
+// routines and calls are skipped (`isUserTurn`), as is a reply with no words in it (only tool calls).
+M.lastLine = function lastLine(messages, isUserTurn) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    const role = M.roleOf(message);
+    const mine = role === "user";
+    if (role !== "assistant" && !(mine && isUserTurn(message))) {
+      continue;
+    }
+    const text = M.preview(M.plainLine(M.textOf(message)), 160);
+    if (text !== "") {
+      const time = isTable(message.time) ? message.time : {};
+      return { id: String(message.id ?? ""), text, mine, at: time.completed ?? time.created };
+    }
+  }
+  return null;
 };
 
 // Luau indexes are 1-based; `index` is 0-based here (floored modulo, so a negative index still lands in range).
@@ -878,7 +1063,7 @@ M.writePack = function writePack(bot) {
 // The markdown of the agent file OpenCode loads from ~/.config/opencode/agents (OpenCode V2 frontmatter: the body
 // is the system prompt, permissions is an ordered list where the last matching rule wins).
 // `memoryDir` is the bot's folder as the OS writes it (backslashes on Windows, as the server's own rules do).
-M.agentFrontmatter = function agentFrontmatter(bot, memoryDir) {
+M.agentFrontmatter = function agentFrontmatter(bot, memoryDir, main) {
   const lines = ["---"];
   const description = isSet(bot.description) && bot.description !== "" ? bot.description : bot.name;
   lines.push("description: " + quoted(M.oneLine(description)));
@@ -896,13 +1081,20 @@ M.agentFrontmatter = function agentFrontmatter(bot, memoryDir) {
     rule(lines, "edit", "*", "deny");
     rule(lines, "shell", "*", "deny");
     // A subagent runs with its own permissions; without this a readonly bot could delegate edits.
+    // `subagent` is the V2 name; V2 ignores `task`, which stays for the older builds that know no other.
     rule(lines, "task", "*", "deny");
+    rule(lines, "subagent", "*", "deny");
   } else if (bot.permission === "full") {
     rule(lines, "edit", "*", "allow");
     rule(lines, "shell", "*", "allow");
   } else {
     rule(lines, "edit", "*", "ask");
     rule(lines, "shell", "*", "ask");
+  }
+  // Changing or creating a bot writes a lasting system prompt, so the user approves each call.
+  if (main) {
+    rule(lines, "rune_bots_update", "*", "ask");
+    rule(lines, "rune_bots_create", "*", "ask");
   }
   if (bot.skillsMode === "selected") {
     rule(lines, "skill", "*", "deny");
@@ -913,6 +1105,9 @@ M.agentFrontmatter = function agentFrontmatter(bot, memoryDir) {
   const sep = memoryDir.includes("\\") ? "\\" : "/";
   rule(lines, "external_directory", memoryDir + sep + "*", "allow");
   rule(lines, "read", memoryDir + sep + "*", "allow");
+  for (const [action, effect] of Connections.rules(bot)) {
+    rule(lines, action, "*", effect);
+  }
   lines.push("---");
   lines.push("");
   return lines.join("\n");
@@ -930,7 +1125,14 @@ M.agentBody = function agentBody(bot, memoryDir, main, options) {
   lines.push(zh
     ? "你是 " + M.oneLine(bot.name) + "。你会在多次对话之间保留长期记忆。"
     : "You are " + M.oneLine(bot.name) + ". You keep a long-term memory across conversations.");
-  const view = M.memoryView(bot.memories ?? []);
+  const shared = options?.profile ?? [];
+  if (shared.length > 0) {
+    lines.push(zh ? "所有 bot 都了解的关于用户的信息（你自己的记忆与此不一致时，以你的为准）：" : "What all of the user's bots know about them (where your own memory says otherwise, yours counts):");
+    for (const fact of shared) {
+      lines.push(M.factLine(fact));
+    }
+  }
+  const view = M.memoryView((bot.memories ?? []).filter((memory) => !shared.some((fact) => sameText(fact.text, memory.text))));
   if (view.inline.length > 0) {
     lines.push(zh ? "你记得的事情：" : "What you remember:");
     for (const memory of view.inline) {
@@ -1004,6 +1206,10 @@ M.agentBody = function agentBody(bot, memoryDir, main, options) {
     lines.push(zh
       ? "你是主 bot：负责协调其他 bot。bots_get 读取其他 bot 的设置和记忆，bots_update 修改它的名称、描述、指令、模型、权限（ask 或 readonly）、技能或记忆，bots_create 创建新 bot。告诉用户你改了什么以及为什么，重大改动（例如重写另一个 bot 的指令）前先询问用户。"
       : "You are the main bot: you coordinate the others. bots_get reads another bot's settings and memories, bots_update changes its name, description, instructions, model, permission (ask or readonly), skills or memories, and bots_create makes a new bot. Tell the user what you changed and why, and ask before large changes such as rewriting another bot's instructions.");
+  }
+  const services = Connections.promptLines(bot);
+  if (services.length > 0) {
+    lines.push("", ...services.slice(0, -1));
   }
   if (options != null && options.call === true) {
     lines.push("");
@@ -1114,7 +1320,7 @@ function promptLanguage(bot) {
 }
 
 M.agentMarkdown = function agentMarkdown(bot, memoryDir, main, options) {
-  const front = M.agentFrontmatter(bot, memoryDir);
+  const front = M.agentFrontmatter(bot, memoryDir, main);
   const body = M.agentBody(bot, memoryDir, main, options);
   const zh = promptLanguage(bot) === "zh";
   const base = zh ? M.companionBase(bot) : (providerPrompt(bot) ?? M.companionBase(bot));
@@ -1216,8 +1422,13 @@ M.buildTemplate = function buildTemplate(bot, knowledgeDocs, ownSkills) {
       description: M.oneLine(s.description ?? "").slice(0, 240),
       body: String(s.body ?? "").slice(0, 64000),
     }));
+  const ownIds = new Set(
+    (Array.isArray(ownSkills) ? ownSkills : [])
+      .filter((s) => s && typeof s.id === "string" && s.id !== "")
+      .map((s) => s.id),
+  );
   const sharedSkills = (Array.isArray(bot.skills) ? bot.skills : [])
-    .filter((id) => typeof id === "string" && id !== "" && !skills.some((s) => s.id === id));
+    .filter((id) => typeof id === "string" && id !== "" && !ownIds.has(id));
   return {
     schema: M.TEMPLATE_SCHEMA,
     exportedAt: new Date().toISOString(),
@@ -1226,8 +1437,8 @@ M.buildTemplate = function buildTemplate(bot, knowledgeDocs, ownSkills) {
       description: M.oneLine(bot.description ?? "").slice(0, 240),
       instructions: String(bot.instructions ?? "").slice(0, 32000),
       avatarId: typeof bot.avatarId === "string" ? bot.avatarId : "cat",
-      material: typeof bot.material === "string" ? bot.material : "solid",
-      color: typeof bot.color === "string" ? bot.color : "",
+      material: templateMaterial(bot.material),
+      color: templateColor(bot.color),
       base: bot.base === "plan" ? "plan" : "build",
       promptLang: promptLanguage(bot),
       permission: bot.permission === "readonly" || bot.permission === "full" ? bot.permission : "ask",
@@ -1291,8 +1502,8 @@ M.parseTemplate = function parseTemplate(raw) {
     description: M.oneLine(t.description ?? "").slice(0, 240),
     instructions: String(t.instructions ?? "").slice(0, 32000),
     avatarId: M.isAvatar(t.avatarId) ? t.avatarId : "cat",
-    material: typeof t.material === "string" ? t.material : "solid",
-    color: typeof t.color === "string" ? t.color : "",
+    material: templateMaterial(t.material),
+    color: templateColor(t.color),
     base: t.base === "plan" ? "plan" : "build",
     promptLang: t.promptLang === "zh" ? "zh" : "en",
     permission: t.permission === "readonly" ? "readonly" : "ask", // never auto-escalate imported templates to "full"

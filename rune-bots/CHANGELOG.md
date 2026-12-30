@@ -1,5 +1,104 @@
 # Changelog
 
+## 0.18.0 - 2026-12-29
+
+- **The skills a bot may use are easy to choose.** Search by name or description, see only those that are on or off with their count, and turn each one on with a switch. Long descriptions no longer run out of the panel. Skills blocked in your OpenCode settings are not listed, unless the bot has them on.
+- **What all your bots know:** tell one bot your name, language, time zone or a general rule and the others know it too. It is one short list (1,000 bytes) at the top of every bot's Memory tab, where you can add and delete lines, and **Share** moves a bot's own memory there. A chat gets a change once it has rested for 10 minutes, so its cached prompt is not lost.
+- **Fewer questions:** after a reply with outside tools, a bot keeps your own sentence, word for word, without asking. Anything you did not type still waits for your yes.
+- **Fixed: bots remember again.** A bot whose last read message came from a routine ignored everything said after it.
+- **You decide what a bot learns with outside tools.** Since 0.15.0 a fact from a reply that used the shell, scripts, the web or mail was dropped. Now it waits in the bot's Memory tab, with Remember and Discard, and stays out of its prompt until you accept it.
+- **Fixed** facts saved under the word "topic" instead of their own key.
+
+## 0.17.0 - 2026-12-29
+
+- **The avatars' own animations say what a bot is doing.** The three moving dots stay for as long as it thinks or writes; before, they left after two seconds. While it uses a tool you see the bot at work.
+- **Ribbons.** A bot at work has ribbons of its own color circling it every few seconds, and one that finishes celebrates inside a cage of them. They are part of Open Bot Avatar and were missing here. Every material has them, and Bloub Plush too.
+- **OpenCode's activity spinner is gone from the icons:** it said the same thing twice.
+- **Fixed** the flat Bloub shapes, which stood still after their first second of work, and a second celebration that was cut short.
+
+## 0.16.0 - 2026-12-29
+
+- **Needs you, in every layout:** the bots that wait for you or are blocked are listed on top with their "!", their name and the reason. They go back to their place when you answer. In Settings you choose if the list goes above or below the pinned bots, and if its bots are small or large. The main bot and team leaders also keep their place in the layouts built around them.
+- **New messages show over their own bot:** each bot with one you have not read has a small bubble right over its head with the first words, several at once if need be, until you open the chat. The smallest faces show a speech icon. In Awake and asleep, small bots that write come up with the big ones. Settings > Bots > Sidebar > New messages chooses first words, icon only or hidden.
+- **Six new sidebar layouts:** **Pile** (like Awake and asleep, with the rest in a pile that opens as a compact list), **Starters and bench** (the main bot bigger in the middle, the pinned ones beside it, nobody changes place), **Latest chats** (the main bot bigger, beside the last ones used), **Spotlight** (one bot first on its own plate, the open chat or the one at work), **Orbit** (the others in a ring around the main bot) and **Dock** (a single line).
+- **Bot names, on or off for each layout** of faces. **Cards with names** is now the grid with names; if you used it, it stays as it was.
+- **Fill the big places, on or off** in Awake and asleep (on) and Pile (off): with fewer than three big bots, the last ones used take the free places.
+- **Every layout redrawn:** the section's title opens All bots, always in the same place. The open chat has a plate behind its face. Faces share even columns.
+- **The pack** is gone: whoever used it now has Orbit. **Teams** shows each leader's name with its squad under it, and the bots in **Awake and asleep** sleep with their eyes closed.
+- **Settings › Bots in four tabs:** Bots, Sidebar, Calls and Advanced, instead of one long page. Each voice service is one line that opens to show its keys, EdgeDock's options show while it is on, and Settings search opens the right tab.
+- The avatar gallery left Settings: the avatars are in the picker.
+- Settings says what each layout is for. Its preview draws the witch hat again instead of a cat.
+- **New fur for the Bloub Plush shapes:** drawn with the WebGL plush of Bloub 3, with thicker strands, more volume and truer colors. The six characters keep their look.
+- **Two new Bloub shapes, Spark and Flower**, in Flat, Plush, Sticker and Matrix.
+- **Solid has real volume now**, with light from one side: it was hard to tell from Flat.
+- **Fuzzy is gone:** Rune does not draw its fur, so it looked like Solid. Bots that used it now wear Plush.
+- **Fixed** the avatars to pick going past the edge of a narrow bot panel: they now wrap to its width.
+- **Fixed** faces that could stay blank after changing the layout, the size or an avatar.
+
+## 0.15.2 - 2026-12-28
+
+- **AgentMail in Connections:** inboxes and calendars made for agents, now 60 services. You only sign in; it needs no app keys. Its credential vault, browsers and sign-ups at other services stay off for every bot, Full access included.
+
+## 0.15.1 - 2026-12-28
+
+- **Nightmail in Connections:** email with inboxes for agents, now 59 services. You only sign in; it needs no app keys.
+- **Tools that are never given to a bot:** a service can now have tools that stay off at every access level, Full access included. In Nightmail they are the ones that create or change API keys, agent tokens, app passwords, inbox connection keys and webhook secrets.
+
+## 0.15.0 - 2026-12-28
+
+- **Four sidebar layouts with names**, in Settings › Bots › Sidebar layout:
+  - **Chat list:** the main bot and the pinned ones as cards on top; under them each bot with its name, its last message and the time.
+  - **Compact list:** one line per bot.
+  - **Cards with names:** the grid, with each name under its face.
+  - **By status:** who needs you, who is working, and the rest.
+  - They mark the open chat, a reply you have not seen yet (until the app closes), and a bot that waits or is blocked, in words. The last message comes from what the plugin already reads and is not saved. The layout you have now stays as it is.
+
+- **Two new avatar styles, Sticker and Matrix:** an iridescent sticker with a lifted corner, and an LED display whose eyes light up. Both work with every Bloub shape and expression and with every Open Bot Avatar, also on the voice call page for the latter. They follow the materials of the same name in Bloub. On Open Bot Avatars the sticker hides the outlines behind other parts and folds the left corner of the cat and the mug, and its foil keeps the color you pick; black is truly black, with white eyes.
+
+- **Connections: bots can use your accounts.** Each bot has a new **Connections** tab, and **Connect apps** opens a gallery of 58 services with search and categories: Gmail, Google Calendar, Drive, Docs and Sheets, Slack, Notion, GitHub, Figma, Canva, Vercel, Supabase and more. They are the vendors' own MCP servers, and OpenCode does the sign-in and keeps it.
+  - For each bot you choose **No access**, **Read only**, **Ask before changes** or **Full access**. A service you connect starts on Ask, and only for that bot. Other agents, and the subagents a bot starts, are refused.
+  - Making a bot read-only lowers its connections to Read only, and they stay there if it goes back to Ask.
+  - A tool that is not clearly for reading counts as a change, so it is asked for, or refused on Read only.
+  - In Gmail, archiving, labels and spam marks take one answer per run of the same tool; sending is asked every time.
+    Moving threads to Trash uses Gmail's official REST API through the same connection: the bot shows one request with the
+    count, its reason and any starred, important or threads where you wrote in flagged, and you approve all, approve
+    without the flagged ones, or cancel. Nothing is deleted forever; Trash is recoverable for 30 days and a batch can be
+    undone, also in parts if it was interrupted (up to 75 threads per request, Gmail's API quota). When the list is too long to fit in the request, it also offers **View the full list**: the bot shows every thread in the chat first and nothing moves until the next approval.
+  - Google, Slack and GitHub only accept an app registered by you: the tab opens the right page and asks once for its two keys. **App keys** replaces or deletes them later.
+  - Not available yet for bots that run on a remote server.
+- **A busy bot shows OpenCode's own activity spinner** at the bottom right of its icon, in place of the pulsing dot.
+- **Fix: a read-only bot could hand work to a subagent that can edit.** Subagents are now off for read-only bots.
+- **Security: a connected account belongs to the bot only.** Adopted agents, which other sessions also run, no longer get Connections. Use **Make editable** to turn one into a bot of its own.
+- **Security: on Ask before changes, Bots now asks before moving a Gmail thread to Trash**, even though Google may ask too.
+- **Security: nothing is memorized from a turn that used mail, the web, the browser, the shell, scripts or another agent**, so text somebody else wrote cannot plant a memory.
+- **Security: the main bot cannot change itself**, and you approve each time it changes or creates a bot.
+- Deleting a bot now keeps it when its routines or files cannot be removed, so you can try again.
+- A failed routine shows a notice.
+- A failed agent file write stays pending and is written again once the chat rests.
+- Shorter Gmail instructions in the prompt of each bot that can change mail (about 450 tokens less per turn).
+- Voice calls: `.` and `..` are refused as bot ids, and the key file is written readable only by you (macOS and Linux).
+
+## 0.14.0 - 2026-12-27
+
+- **Bots runs on macOS:** bots, chats, memory, routines and skills write their files with the same scripts as on Linux. Voice calls use the OpenCode CLI inside the app and only need Node.js, and **Try voice** plays there too.
+- **Import and export work on Linux and macOS:** knowledge documents and `.bot.json` templates open and save through the app's own dialogs. They were Windows only.
+- **Fix: voice calls said "Could not find the call folder" on the stable and beta versions of OpenCode**, on every system: they keep their data in `rune-opencode.stable` and `rune-opencode.beta`.
+- **Fix: a template exported on Linux came out without the bot's knowledge documents.**
+
+## 0.13.6 - 2026-12-27
+
+- **Imported templates are checked:** a `.bot.json` from someone else can only bring a plain `#rrggbb` colour and a material Bots knows. Anything else becomes the default look.
+- **Deleting a memory asks first:** the trash button turns into **Press again to remove** for four seconds, like the other deletions.
+- **A bot is no longer lost when its first chat fails:** it stays in the list with its files, and opening it tries again. Before, the files were written and the bot did not appear.
+- **The call summary follows your language:** the text sent to the chat after a voice call was always in Spanish. It now uses the interface language, and the card uses the language of the call.
+- **Colour swatches have a name** for screen readers.
+
+## 0.13.5 - 2026-12-27
+
+- **Install with one command:** `opencode plugin add github:anak1n-twelf/rune-bots#main`. The zip still works.
+- **Voice keys and call settings survive updates:** they now live in the plugin data folder instead of the plugin folder. Existing ones are copied there the first time the call server starts, and files already there are never overwritten.
+- **Safer move from a zip to the package:** the README commands copy each file under a temporary name first, so an interrupted copy is never taken for a finished one before the old folder is removed.
+
 ## 0.13.4 - 2026-12-24
 
 - **EdgeDock is back where its program is installed:** the setting, the command and the automatic start appear only when `EdgeDock.Bots.v2.exe` is in the Bots data folder. The program is not part of the download, so everyone else sees nothing about it.

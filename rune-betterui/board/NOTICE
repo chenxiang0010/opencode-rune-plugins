@@ -1,0 +1,14 @@
+The board of BetterUI includes work by others.
+
+Layout engine (src/engine.js), icon and letter tables (src/stock.json) and the drawing guide (skill/betterui-board/SKILL.md)
+    From TerpPilot, https://github.com/OnlyTerp/TerpPilot, Copyright 2026 OnlyTerp, Apache License 2.0 (LICENSE-engine).
+    Changed for BetterUI: the engine was ported from Python to JavaScript in one file, without the Excalidraw export and
+    without formulas; the guide was cut down and adapted to the hidden comment.
+Line icons in src/stock.json
+    Lucide, ISC License, parts from Feather under MIT. https://lucide.dev/license
+Brand logos in src/stock.json
+    Simple Icons, CC0 1.0. The brands stay trademarks of their owners.
+Letters (src/hand.woff2)
+    Excalifont, SIL Open Font License 1.1 (LICENSE-Excalifont). https://plus.excalidraw.com/excalifont  https://openfontlicense.org
+
+page.js is built from src/ and contains all of the above.

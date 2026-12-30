@@ -9,12 +9,14 @@ const Motion = require("./motion");
 const Frame = require("./frame");
 const Bloub = require("./bloub");
 const ObaPlush = require("./oba_plush");
+const Finish = require("./finish");
+const Ribbons = require("./ribbons");
 
 const A = {};
 
 A.order = RigData.order;
 
-A.MATERIALS = ["flat", "solid", "glass", "fuzzy", "metal", "plush"];
+A.MATERIALS = ["flat", "solid", "glass", "metal", "plush", "sticker", "matrix"];
 
 A.PALETTE = [
   "#ff6a1a",
@@ -30,6 +32,11 @@ A.PALETTE = [
   "#f4f4f4",
   "#2b2b33",
 ];
+
+// Rune's SVG renderer has no turbulence filter, so Fuzzy looked like Solid. Plush took its place: whoever used it has Plush.
+A.material = function material(id) {
+  return id === "fuzzy" ? "plush" : id ?? "solid";
+};
 
 const MAX_CACHE = 500;
 const FPS = 12;
@@ -109,7 +116,7 @@ function name(avatarId) {
   return Bloub.is(avatarId) ? Bloub.name(avatarId) : rig(avatarId).name;
 }
 
-// Bloub avatars (bloub.js) carry their own style in the id (flat or plush): they ignore the material.
+// Bloub avatars (bloub.js) carry their own style in the id (flat, plush, sticker or matrix): they ignore the material.
 A.isBloub = Bloub.is;
 
 // One frame's SVG for any avatar family. `input` is the motion input (seed, time, state, mood, age, gaze, blend).
@@ -122,22 +129,36 @@ function drawFrame(avatarId, material, color, input, size) {
   if (input.time === 0 && (input.age ?? 0) === 0) {
     pose.blink = 0; // a still (picker, lists): some rigs would be caught mid-blink
   }
-  return svg(avatarId, material, color, pose, input.time, size);
+  const drawn = svg(avatarId, material, color, pose, input.time, size);
+  return pose.ribbons > 0.01 ? Ribbons.wrap(drawn, pose, rimOf(theRig), theRig.seed, legible(color), VIEW) : drawn;
+}
+
+// The picture of a rig: its box is 112 wide and the surfaces clip it to 1/1.1 of that.
+const VIEW = { x: 50, y: 50, half: 50, unit: 1 };
+const rims = new WeakMap();
+function rimOf(theRig) {
+  let rim = rims.get(theRig);
+  if (rim === undefined) {
+    const points = [];
+    for (const part of theRig.parts) {
+      for (const [id, at, inset] of part.z) {
+        if (id > 0 && at === 0 && inset === 0) {
+          points.push(...Finish.pathPoints(theRig.paths[id - 1]));
+        }
+      }
+    }
+    const b = theRig.bounds;
+    if (points.length === 0) {
+      points.push([b.minX, (b.minY + b.maxY) / 2], [b.maxX, (b.minY + b.maxY) / 2]);
+    }
+    rim = Ribbons.rim(points, (b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, theRig.seed);
+    rims.set(theRig, rim);
+  }
+  return rim;
 }
 
 A.defaultColor = defaultColor;
 A.name = name;
-
-// Back slices darker, front slices lighter: the volume Open Bot Avatar infers, made visible.
-function shaded(uses, color, dark, light, levels) {
-  const out = [];
-  for (let index = 0; index < uses.length; index++) {
-    const t = levels[index] ?? 1;
-    const fill = mix(mix(color, "#000000", dark * (1 - t)), "#ffffff", light * t);
-    out.push('<g fill="' + fill + '">' + uses[index] + "</g>");
-  }
-  return out.join("");
-}
 
 function withAttrs(use, attrs) {
   return use.slice(0, -2) + " " + attrs + "/>";
@@ -154,7 +175,16 @@ function dresser(material) {
       return out.join("");
     };
     if (material === "solid") {
-      return [shaded(uses, color, 0.22, 0.1, levels), ""];
+      // Lit from the upper left: each slice keeps its depth (the back ones darker), under one light for the whole body.
+      const defs = '<radialGradient id="so" gradientUnits="userSpaceOnUse" cx="36" cy="26" r="78">'
+        + '<stop offset="0" stop-color="' + mix(color, "#ffffff", 0.34) + '"/>'
+        + '<stop offset="0.42" stop-color="' + color + '"/>'
+        + '<stop offset="1" stop-color="' + mix(color, "#000000", 0.42) + '"/></radialGradient>';
+      const front = '<g fill="url(#so)">';
+      return [uses.map((use, index) => {
+        const t = levels[index] ?? 1;
+        return front + use + "</g>" + (t < 1 ? '<g fill="#000000" fill-opacity="' + Math.round(26 * (1 - t)) / 100 + '">' + use + "</g>" : "");
+      }).join(""), defs];
     } else if (material === "glass") {
       // Clear tinted glass: thin translucent layers build the volume, the front pane carries a light rim, a soft
       // sheen from the upper left and a caustic glow low on the body.
@@ -176,19 +206,6 @@ function dresser(material) {
         + '<stop offset="0.74" stop-color="' + mix(color, "#ffffff", 0.38) + '"/>'
         + '<stop offset="1" stop-color="' + mix(color, "#000000", 0.35) + '"/></linearGradient>';
       return ['<g fill="url(#mt)">' + uses.join("") + "</g>", defs];
-    } else if (material === "fuzzy") {
-      // Plush: the shaded body with its edges broken into tufts by a turbulence displacement, and a fine fibre
-      // texture over it.
-      const defs = '<filter id="fz" x="-10%" y="-10%" width="120%" height="120%">'
-        + '<feTurbulence type="fractalNoise" baseFrequency="0.55" numOctaves="2" seed="7" result="n"/>'
-        + '<feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" xChannelSelector="R" yChannelSelector="G"/></filter>'
-        + '<filter id="fzt" x="0" y="0" width="100%" height="100%">'
-        + '<feTurbulence type="fractalNoise" baseFrequency="1.6" numOctaves="2" seed="3"/>'
-        + '<feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -2.2 1.35"/>'
-        + '<feComposite in2="SourceAlpha" operator="in"/></filter>';
-      let markup = '<g filter="url(#fz)">' + shaded(uses, color, 0.28, 0.12, levels) + "</g>";
-      markup += '<g filter="url(#fzt)" opacity="0.32">' + each('fill="#000"') + "</g>";
-      return [markup, defs];
     }
     return ['<g fill="' + color + '">' + uses.join("") + "</g>", ""];
   };
@@ -196,15 +213,16 @@ function dresser(material) {
 
 const dressers = {};
 for (const materialName of A.MATERIALS.filter((name) => name !== "plush")) {
-  dressers[materialName] = dresser(materialName);
+  dressers[materialName] = Finish.STYLES.includes(materialName) ? Finish.dresser(materialName) : dresser(materialName);
 }
 
 function svg(avatarId, material, color, pose, time, size) {
   const theRig = rig(avatarId);
-  if (material === "plush") {
+  if (A.material(material) === "plush") {
     return ObaPlush.svg(theRig, pose, time, size, legible(color));
   }
-  return Frame.svg(theRig, pose, time, size, legible(color), dressers[material] || dressers.flat);
+  // The sticker prints its eyes in white on a dark color, so it keeps the color as picked.
+  return Frame.svg(theRig, pose, time, size, material === "sticker" ? color : legible(color), dressers[material] || dressers.flat);
 }
 
 A.svg = svg;

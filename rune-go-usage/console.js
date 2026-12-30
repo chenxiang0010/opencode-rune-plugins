@@ -100,18 +100,24 @@ function splitLine(line) {
 // Parses the export by its header names, so a column added later does not shift the others.
 M.parse = function parse(csv) {
   const lines = [];
-  for (const line of String(csv).match(/[^\r\n]+/g) ?? []) {
+  for (const line of String(csv).replace(/^\uFEFF/, "").match(/[^\r\n]+/g) ?? []) {
     if (/\S/.test(line)) {
       lines.push(line);
     }
   }
-  if (lines.length === 0) {
-    return [];
-  }
   // Column positions are 0-based here.
   const columns = {};
-  for (const [index, name] of splitLine(lines[0]).entries()) {
-    columns[trimAscii(name)] = index;
+  if (lines.length > 0) {
+    for (const [index, name] of splitLine(lines[0]).entries()) {
+      columns[trimAscii(name)] = index;
+    }
+  }
+  // Any 200 response that is not this export's CSV must be an error, not an empty report.
+  if (columns.day === undefined || columns.requests === undefined) {
+    const err = new Error("invalid Console CSV: missing day and requests headers");
+    err.name = "ConsoleParseError";
+    err.code = "invalid_csv";
+    throw err;
   }
   function cell(cells, name) {
     const index = columns[name];

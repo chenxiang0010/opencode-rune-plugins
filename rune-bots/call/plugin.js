@@ -1,5 +1,35 @@
 "use strict";
 
+const PLUGIN_VERSION = "0.18.0";
+
+// Node probe used by findDir when the runtime exposes no module path. It picks the call folder that belongs to the
+// running plugin version: a cached package whose package.json version matches (highest generation wins), otherwise a
+// manual copy whose plugin.toml version matches; a leftover manual copy never beats a matching package. When nothing
+// matches it falls back to the old order (newest cache copy, else first manual copy).
+function locateScript(candidates, version) {
+	return [
+		"const fs=require('fs'),os=require('os'),p=require('path');",
+		"const c=JSON.parse(process.argv[1]),want=process.argv[2]||'';",
+		"const has=(f)=>fs.existsSync(f);",
+		"const call=x=>p.join(x,'server.mjs');",
+		"const manual=c.filter(x=>has(call(x)));",
+		"try{const d=process.env.XDG_DATA_HOME||p.join(os.homedir(),'.local','share');",
+		"const x=p.join(d,'rune-opencode','plugins','bots','call');if(!manual.includes(x)&&has(call(x)))manual.push(x)}catch(e){}",
+		"const hits=[];",
+		"try{const cache=process.env.XDG_CACHE_HOME||p.join(os.homedir(),'.cache');",
+		"const npm=p.join(cache,'opencode','npm');",
+		"for(const key of fs.readdirSync(npm)){const kd=p.join(npm,key);let gens=[];try{gens=fs.readdirSync(kd)}catch(e){continue}",
+		"for(const gen of gens){const pkg=p.join(kd,gen,'node_modules','rune-bots'),cand=p.join(pkg,'bots','call');",
+		"try{if(!has(call(cand)))continue;let v='';try{v=JSON.parse(fs.readFileSync(p.join(pkg,'package.json'),'utf8')).version||''}catch(e){}",
+		"hits.push({cand,v,n:Number(gen)||0})}catch(e){}}}}catch(e){}",
+		"const cacheMatch=hits.filter(h=>h.v===want).sort((a,b)=>b.n-a.n)[0];",
+		"const manualMatch=manual.find(x=>{try{const t=fs.readFileSync(p.join(x,'..','plugin.toml'),'utf8');",
+		"const m=/^version\\s*=\\s*\"([^\"]+)\"/m.exec(t);return m&&m[1]===want}catch(e){return false}});",
+		"const newest=hits.slice().sort((a,b)=>b.n-a.n)[0];",
+		"process.stdout.write(cacheMatch?cacheMatch.cand:manualMatch||(newest?newest.cand:manual[0]||''))",
+	].join("");
+}
+
 // Internal, optional: the phone UI that lives in call/ as a Rune feature of the bots plugin. init.js loads this module
 // inside a try/catch, so deleting call/ (or an older host without one of these services) leaves every other
 // registration untouched.
@@ -8,14 +38,21 @@
 // the call folder is resolved from this module's location (`__dirname`, else `module.filename`), which the JS runtime
 // normally provides; without either one the feature reports "could not find the call folder" instead of guessing.
 //
-// The child's environment carries the two ports and the per-window bridge token, and nothing else: the provider keys
-// and agent ids live in call/.env, which call/lib/config.mjs loads itself when the server starts. No key ever travels
-// through this module.
+// The child's environment carries the two ports, the per-window bridge token and the plugin's data folder
+// (RUNE_CALL_DATA_DIR, from App:PluginDataDir), and nothing else: the provider keys and agent ids live in that data
+// folder's .env, which call/lib/config.mjs loads itself when the server starts. No key ever travels through this
+// module.
 
 function dirOf(filename) {
 	const text = String(filename);
 	const cut = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"));
 	return cut > 0 ? text.slice(0, cut) : null;
+}
+
+// The app's data folder inside one of the paths it reports. Stable and beta builds add their channel to its name
+// (rune-opencode.stable). Null when the path is not in it.
+function dataRoot(value) {
+	return typeof value === "string" ? /^(.*?[\\/]rune-opencode(?:\.[\w-]+)?)(?:[\\/]|$)/i.exec(value)?.[1] ?? null : null;
 }
 
 function moduleDir() {
@@ -72,7 +109,8 @@ function create(ctx, deps) {
 	const routedSessionId = typeof options.routedSessionId === "function" ? options.routedSessionId : null;
 	// The bridge token the call server puts in front of the OpenCode tools it exposes, made once per window by init.js,
 	// which passes it as `getBridgeToken`. A plain `bridgeToken` (function or string) is still accepted for older
-	// callers. It is not a provider key: those are read from call/.env by the server itself.
+	// callers. It is not a provider key: those are read from the plugin data folder's .env (standalone: call/.env)
+	// by the server itself.
 	const bridgeToken =
 		typeof options.getBridgeToken === "function"
 			? options.getBridgeToken
@@ -142,11 +180,11 @@ function create(ctx, deps) {
 	}
 
 	// The runtime gives a plugin neither __dirname nor module.filename (measured on the official app), so outside Node
-	// the call folder is looked up: Rune loads plugins from <data>/rune-opencode/plugins/<id>. Two host paths point at
-	// that <data> folder: App:LogsDir() on Windows (logs sit under the data folder) and App:PluginDataDir() on every
-	// platform. On Linux logs live under ~/.local/state and the plugins under ~/.local/share, so LogsDir alone misses
-	// the folder; the plugin data folder always resolves to <data>/rune-opencode/plugin-data/<id>. A short node
-	// one-liner picks the candidate that really holds server.mjs.
+	// the call folder is looked up by locateScript(PLUGIN_VERSION): a cached package whose package.json version matches
+	// the running plugin wins over a leftover manual copy, and manual copies match by their plugin.toml version. Host
+	// paths give the manual install candidates (<data>/rune-opencode/plugins/<id> from LogsDir/PluginDataDir and the
+	// Linux XDG data folder). Cache copies live in OpenCode's npm cache:
+	// <cache>/opencode/npm/<key>/<generation>/node_modules/rune-bots, where <cache> is XDG_CACHE_HOME or ~/.cache.
 	async function findDir() {
 		if (dirOverride != null) {
 			const value = dirOverride();
@@ -165,9 +203,9 @@ function create(ctx, deps) {
 			} catch (e) {
 				value = null;
 			}
-			const match = typeof value === "string" ? /^(.*?[\\/]rune-opencode)(?:[\\/]|$)/i.exec(value) : null;
-			if (match != null && !roots.includes(match[1])) {
-				roots.push(match[1]);
+			const root = dataRoot(value);
+			if (root != null && !roots.includes(root)) {
+				roots.push(root);
 			}
 		}
 		if (roots.length === 0 || processService == null || typeof processService.RunAsync !== "function") {
@@ -178,13 +216,11 @@ function create(ctx, deps) {
 			return root + sep + ["plugins", "bots", "call"].join(sep);
 		});
 		try {
-			const script =
-				"const fs=require('fs'),os=require('os'),p=require('path');" +
-				"const c=JSON.parse(process.argv[1]);" +
-				"try{const d=process.env.XDG_DATA_HOME||p.join(os.homedir(),'.local','share');" +
-				"c.push(p.join(d,'rune-opencode','plugins','bots','call'))}catch(e){}" +
-				"process.stdout.write(c.find(x=>fs.existsSync(x+'/server.mjs'))||'')";
-			const out = await processService.RunAsync({ program: "node", args: ["-e", script, JSON.stringify(candidates)] });
+			const script = locateScript(candidates, PLUGIN_VERSION);
+			const out = await processService.RunAsync({
+				program: "node",
+				args: ["-e", script, JSON.stringify(candidates), PLUGIN_VERSION],
+			});
 			const text = out != null && out.ok === true && typeof out.stdout === "string" ? out.stdout.trim() : "";
 			if (text !== "") {
 				dir = text;
@@ -250,10 +286,26 @@ function create(ctx, deps) {
 		return reason === "call.spawnFailed" ? fail(reason, { error: cut(text, ERROR_LIMIT) }) : fail(reason);
 	}
 
-	// The child's environment: the two ports and, when the window has one, the bridge token. The provider keys are not
-	// here on purpose: call/.env holds them and the server loads that file.
+	// The plugin's persistent data folder (App:PluginDataDir), where the call server keeps .env, callsettings.json and
+	// the other files the user saves. Never inside the plugin folder, which changes on every update.
+	function pluginDataDir() {
+		const app = service("App");
+		try {
+			const value = app != null && typeof app.PluginDataDir === "function" ? app.PluginDataDir() : null;
+			return typeof value === "string" && value !== "" ? value : null;
+		} catch (e) {
+			return null;
+		}
+	}
+
+	// The child's environment: the two ports, the data folder and, when the window has one, the bridge token. The
+	// provider keys are not here on purpose: the data folder's .env holds them and the server loads that file.
 	function callEnv(page, serve) {
 		const out = { PORT: String(page), OPENCODE_SERVE_PORT: String(serve) };
+		const data = pluginDataDir();
+		if (data != null) {
+			out.RUNE_CALL_DATA_DIR = data;
+		}
 		let token = null;
 		try {
 			token = bridgeToken != null ? bridgeToken() : null;
@@ -702,7 +754,7 @@ function create(ctx, deps) {
 		return api("GET", "/api/keys");
 	}
 
-	// values: { NAME: "value" } to set, { NAME: null } to clear. The server writes call/.env and reloads in-process.
+	// values: { NAME: "value" } to set, { NAME: null } to clear. The server writes the data folder's .env and reloads in-process.
 	function saveKeys(values) {
 		return api("POST", "/api/keys", values);
 	}
@@ -1260,4 +1312,4 @@ function create(ctx, deps) {
 	};
 }
 
-module.exports = { create };
+module.exports = { create, dataRoot, locateScript, PLUGIN_VERSION };

@@ -67,16 +67,26 @@ Graph.cardHeight = function cardHeight(lines) {
 
 /** FoldOptions: { auto: boolean, folded: {[id]: true}, expanded: {[id]: true}, keep: {[id]: true} } */
 
-function settledTree(node) {
-  if (node.status === "running" || node.status === "attention") {
-    return false;
-  }
-  for (const child of node.children) {
-    if (!settledTree(child)) {
-      return false;
+function settledTree(node, memo) {
+  if (memo) {
+    const known = memo.get(node);
+    if (known !== undefined) {
+      return known;
     }
   }
-  return true;
+  let settled = node.status !== "running" && node.status !== "attention";
+  if (settled) {
+    for (const child of node.children) {
+      if (!settledTree(child, memo)) {
+        settled = false;
+        break;
+      }
+    }
+  }
+  if (memo) {
+    memo.set(node, settled);
+  }
+  return settled;
 }
 
 function agentsIn(node, out) {
@@ -95,21 +105,20 @@ Graph.foldID = function foldID(parentID) {
  * `textOf(node)` is the text the card shows under its title (sizes the card).
  */
 Graph.buildCards = function buildCards(root, options, textOf) {
+  const settled = new Map();
   function convert(node, depth, parentID) {
     const group = Graph.foldID(node.id);
-    const foldable = (child) => settledTree(child) && !options.keep[child.id];
     const manual = [];
     const auto = [];
+    const autoFold = options.auto && !options.expanded[group];
     for (const child of node.children) {
-      if (options.folded[child.id] && foldable(child)) {
-        manual.push(child);
+      if (!settledTree(child, settled) || options.keep[child.id]) {
+        continue;
       }
-    }
-    if (options.auto && !options.expanded[group]) {
-      for (const child of node.children) {
-        if (foldable(child) && !options.folded[child.id]) {
-          auto.push(child);
-        }
+      if (options.folded[child.id]) {
+        manual.push(child);
+      } else if (autoFold) {
+        auto.push(child);
       }
     }
     // Folding a lone settled card into "1 completed" hides it for nothing; auto-fold needs two.

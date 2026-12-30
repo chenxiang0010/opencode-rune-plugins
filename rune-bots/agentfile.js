@@ -3,7 +3,8 @@ const Utf8 = require("./utf8");
 // its memory (~/.config/opencode/bots/<agent>/MEMORY.md, topics/*.md and archive.md). The BotRecord is the source
 // of truth; the files are regenerated from it. The write goes through the Process service (content as base64 over
 // stdin; the bot id and config folder travel in the environment): Rune's Server requests carry JSON only, so the
-// server's file API cannot take raw bytes. Windows uses PowerShell; Linux uses sh and coreutils.
+// server's file API cannot take raw bytes. Windows uses PowerShell; Linux and macOS use sh and the
+// tools both have.
 //
 // Process.RunAsync returns a Promise here, so home, write and remove are async (the Luau versions yielded).
 // memoryDir never yields: render code calls it.
@@ -13,8 +14,12 @@ const Model = require("./model");
 const F = {};
 
 let home = undefined;
-// Selected once, either by the host platform service through F.setPlatform or by the PowerShell probe below.
+// Selected once, either by the host platform service through F.setPlatform or by the PowerShell probe below. It names
+// the backend: "windows" is PowerShell and "linux" is sh, which macOS uses too.
 let platform = undefined;
+let mac = false;
+// The host's Workspace service, for its file dialogs.
+let dialogs = null;
 // The resolved config folder for F.memoryDir, which cannot yield.
 let configRoot = undefined;
 
@@ -32,8 +37,10 @@ const POSIX_GUARD = "set -eu; "
 // put FILE BASE64: the bytes go to a file beside it that then takes its name, so a write cut short never leaves half a
 // file, and a file that already has them is not touched (OpenCode reloads an agent file on every change). A symlinked
 // file keeps being a link.
-const POSIX_PUT = "put() { t=\"$1.tmp-$$\"; "
-  + "printf '%s' \"$2\" | base64 -d > \"$t\" || { rm -f \"$t\"; echo 'write failed: '\"$1\" >&2; exit 1; }; "
+// Older macOS versions spell base64's -d as -D.
+const POSIX_PUT = "dec=-d; printf 'QQ==' | base64 -d >/dev/null 2>&1 || dec=-D; "
+  + "put() { t=\"$1.tmp-$$\"; "
+  + "printf '%s' \"$2\" | base64 \"$dec\" > \"$t\" || { rm -f \"$t\"; echo 'write failed: '\"$1\" >&2; exit 1; }; "
   + "if cmp -s \"$t\" \"$1\" 2>/dev/null; then rm -f \"$t\"; "
   + "elif [ -L \"$1\" ]; then cat \"$t\" > \"$1\" || { rm -f \"$t\"; exit 1; }; rm -f \"$t\"; "
   + "else mv -f \"$t\" \"$1\" || { rm -f \"$t\"; exit 1; }; fi; }; ";
@@ -140,14 +147,14 @@ const WRITE = "$ErrorActionPreference = 'Stop'; "
   + "elseif ($f.Count -eq 2 -and $f[0] -eq 'ARCHIVE') { $archB64 = $f[1] } "
   + "elseif ($f.Count -eq 2 -and $f[0] -eq 'AGENT') { $agentB64 = $f[1] } "
   + "elseif ($f.Count -eq 3 -and $f[0] -eq 'TOPIC') { $topicLines += ,$f } }; "
-  + "if (-not $memB64 -or -not $archB64) { throw 'missing memory payload' }; "
+  + "if ($null -eq $memB64 -or $null -eq $archB64) { throw 'missing memory payload' }; "
   + "Put $mem $memB64; "
   + "Put $archive $archB64; "
   + "$kept = @(); "
   + "foreach ($f in $topicLines) { $file = Check $bots (Join-Path $topics $f[1]); $kept += $file; Put $file $f[2] }; "
   // Only now the topics the bot no longer has: a failure above leaves the old ones in place.
   + "Get-ChildItem -LiteralPath $topics -Filter *.md -File -ErrorAction SilentlyContinue | ForEach-Object { $f = Check $topics $_.FullName; if ($kept -notcontains $f) { Remove-Item -LiteralPath $f -Force } }; "
-  + "if ($agentB64) { Put $agent $agentB64 }";
+  + "if ($null -ne $agentB64) { Put $agent $agentB64 }";
 
 // Only the files this plugin writes: MEMORY.md, archive.md and topics/*.md. The folders go only if they end empty.
 const REMOVE = "$ErrorActionPreference = 'Stop'; "
@@ -301,11 +308,24 @@ F.remoteInfo = async function remoteInfo() {
 };
 
 
-// Unknown values are ignored: callers pass the host's platform string, which may be "macos" or "web".
+// Unknown values are ignored: callers pass the host's platform string, which may be "web". "linux" does not clear the
+// macOS mark: init.js passes the backend's name back in later on.
 F.setPlatform = function setPlatform(value) {
-  if (value === "windows" || value === "linux") {
+  if (value === "macos") {
+    platform = "linux";
+    mac = true;
+  } else if (value === "windows" || value === "linux") {
     platform = value;
   }
+};
+
+// Whether the bots' files are on a Mac, whose disks take "Bots" and "bots" as the same folder.
+F.isMac = function isMac() {
+  return mac && remote == null;
+};
+
+F.setDialogs = function setDialogs(workspace) {
+  dialogs = workspace ?? null;
 };
 
 // PowerShell works on Windows even where Git Bash is installed, so it stays the probe. It is also installed on many
@@ -560,7 +580,7 @@ const POSIX_REMOVE_KNOWLEDGE = POSIX_GUARD
   + "k=$bots/$id/knowledge; "
   + "case \"$DOC_NAME\" in ''|.*|*/*|*[!A-Za-z0-9_.-]*) echo 'invalid file' >&2; exit 1 ;; esac; "
   + "rm -f \"$k/$DOC_NAME\"; "
-  + "IFS= read -r b64 || [ -n \"$b64\" ]; "
+  + "IFS= read -r b64 || :; "
   + "if [ -n \"$b64\" ]; then mkdir -p \"$k\"; put \"$k/index.md\" \"$b64\"; fi";
 
 const WIN_READ_KNOWLEDGE = "$ErrorActionPreference = 'Stop'; "
@@ -614,7 +634,7 @@ const POSIX_WRITE_SKILL = "set -eu; "
   + POSIX_PUT
   + "case \"$SKILL_ID\" in ''|.*|*/*|*[!a-z0-9-]*) echo 'invalid skill id' >&2; exit 1 ;; esac; "
   + "dir=$CONFIG_DIR/skills/$SKILL_ID; mkdir -p \"$dir\"; "
-  + "IFS= read -r b64 || [ -n \"$b64\" ]; "
+  + "IFS= read -r b64 || :; "
   + "put \"$dir/SKILL.md\" \"$b64\"";
 
 const WIN_REMOVE_SKILL = "$ErrorActionPreference = 'Stop'; "
@@ -639,6 +659,50 @@ const WIN_READ_FILE = "$ErrorActionPreference = 'Stop'; "
   + "if ($fi.Length -gt 2097152) { throw 'template file too large (max 2 MB)' }; "
   + "WriteOut ([IO.File]::ReadAllText($env:TARGET_FILE, [Text.UTF8Encoding]::new($false)))";
 
+const POSIX_READ_FILE = "set -eu; "
+  + "[ -f \"$TARGET_FILE\" ] || { echo 'not a file' >&2; exit 1; }; "
+  + "size=$(wc -c < \"$TARGET_FILE\"); "
+  + "[ \"$((size))\" -le 2097152 ] || { echo 'file too large (max 2 MB)' >&2; exit 1; }; "
+  + "cat \"$TARGET_FILE\"";
+
+const POSIX_WRITE_FILE = "set -eu; "
+  + POSIX_PUT
+  + "IFS= read -r b64 || [ -n \"$b64\" ]; "
+  + "put \"$TARGET_FILE\" \"$b64\"";
+
+// One name a line. Each file is read afterwards on its own: the plugin has no base64 decoder to take them all at once.
+const POSIX_LIST_KNOWLEDGE = POSIX_GUARD
+  + "for f in \"$bots/$id/knowledge\"/*; do [ -f \"$f\" ] || continue; "
+  + "case \"${f##*/}\" in index.md|*.tmp-*) continue ;; esac; "
+  + "size=$(wc -c < \"$f\"); [ \"$((size))\" -le 524288 ] || continue; "
+  + "printf '%s\\n' \"${f##*/}\"; done";
+
+// The two files of Connections, one base64 line each: the document (it holds app keys, so only the user may read it on
+// POSIX) and the server half. An empty document removes both.
+const WIN_WRITE_CONNECTIONS = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + CHECK
+  + TEXT_IO
+  + PUT
+  + "$own = Check $c (Join-Path $c 'rune-bots'); "
+  + "$plugins = Check $c (Join-Path $c 'plugins'); "
+  + "$doc = Check $own (Join-Path $own 'connections.json'); "
+  + "$js = Check $plugins (Join-Path $plugins 'rune-bots-connections.js'); "
+  + "$pack = (ReadIn) -split \"`n\"; "
+  + "if ($pack[0] -eq '') { "
+  + "foreach ($f in @($js, $doc)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } } "
+  + "} else { "
+  + "New-Item -ItemType Directory -Force -Path $own, $plugins | Out-Null; "
+  + "Put $doc $pack[0]; Put $js $pack[1] }";
+
+const POSIX_WRITE_CONNECTIONS = "set -eu; umask 077; "
+  + POSIX_PUT
+  + "doc=$CONFIG_DIR/rune-bots/connections.json; js=$CONFIG_DIR/plugins/rune-bots-connections.js; "
+  + "IFS= read -r docB64 || :; IFS= read -r jsB64 || :; "
+  + "if [ -z \"$docB64\" ]; then rm -f \"$js\" \"$doc\"; else "
+  + "mkdir -p \"$CONFIG_DIR/rune-bots\" \"$CONFIG_DIR/plugins\"; "
+  + "put \"$doc\" \"$docB64\"; put \"$js\" \"$jsB64\"; fi";
+
 async function baseEnv(process, extra) {
   await F.home(process);
   const isWindows = (await F.platform(process)) === "windows";
@@ -656,7 +720,11 @@ async function baseEnv(process, extra) {
 F.pickFiles = async function pickFiles(process, opts) {
   const isWindows = (await F.localPlatform(process)) === "windows";
   if (!isWindows) {
-    return [[], "File picker is currently supported on Windows; paste a note or template instead."];
+    if (dialogs == null || typeof dialogs.PickFileAsync !== "function") {
+      return [[], "This version of OpenCode has no file picker; paste a note or template instead."];
+    }
+    const picked = await dialogs.PickFileAsync({ title: opts?.title || "Select files", multiple: opts?.multi !== false, extensions: opts?.extensions });
+    return [Array.isArray(picked) ? picked : [], undefined];
   }
   const title = (opts && opts.title) || "Select files";
   const filter = (opts && opts.filter) || "Documents (*.md;*.txt;*.json;*.yaml;*.yml;*.csv;*.toml)|*.md;*.txt;*.json;*.yaml;*.yml;*.csv;*.toml|All files (*.*)|*.*";
@@ -675,6 +743,22 @@ F.pickFiles = async function pickFiles(process, opts) {
   } catch (e) {
     return [[], "Could not parse selected files"];
   }
+};
+
+// Asks where to save `content` and saves it there. Returns [saved, reason]; closing the dialog is [false, undefined].
+F.saveTextFile = async function saveTextFile(process, defaultName, title, content) {
+  if ((await F.localPlatform(process)) !== "windows") {
+    if (dialogs == null || typeof dialogs.SaveFileAsAsync !== "function") {
+      return [false, "This version of OpenCode has no save dialog."];
+    }
+    return [(await dialogs.SaveFileAsAsync(defaultName, content)) === true, undefined];
+  }
+  const [file, err] = await F.pickSaveFile(process, defaultName, title);
+  if (err != null || !file) {
+    return [false, err];
+  }
+  const writeErr = await F.writeTextFile(process, file, content);
+  return [writeErr == null, writeErr];
 };
 
 F.pickSaveFile = async function pickSaveFile(process, defaultName, title) {
@@ -721,9 +805,10 @@ F.importKnowledgeFiles = async function importKnowledgeFiles(process, agentId, f
   if (!validAgentId(agentId)) {
     return [[], "invalid agent id"];
   }
-  if (remote != null) {
-    // The picked files live on this computer; read them locally and ship their
-    // contents to the companion. The caller writes the index afterwards.
+  const isWindows = (await F.localPlatform(process)) === "windows";
+  if (remote != null || !isWindows) {
+    // The picked files live on this computer; read them here and write their contents where the bots' files are.
+    // The caller writes the index afterwards.
     const docs = [];
     const lines = [];
     for (const p of filePaths ?? []) {
@@ -742,16 +827,18 @@ F.importKnowledgeFiles = async function importKnowledgeFiles(process, agentId, f
     if (docs.length === 0) {
       return [[], undefined];
     }
-    const [err] = await remoteCall("POST", "/write-knowledge", { agentId, lines });
+    let err;
+    if (remote != null) {
+      [err] = await remoteCall("POST", "/write-knowledge", { agentId, lines });
+    } else {
+      const [env, , envErr] = await baseEnv(process, { BOT_ID: agentId });
+      err = envErr ?? (await runStdin(process, POSIX_WRITE_KNOWLEDGE, env, lines.join("\n")))[0];
+    }
     if (err != null) {
       return [[], err];
     }
     const now = Date.now();
     return [docs.map((d) => ({ name: d.name, size: d.size, summary: Model.knowledgeSummary(d.content), addedAt: now })), undefined];
-  }
-  const isWindows = (await F.localPlatform(process)) === "windows";
-  if (!isWindows) {
-    return [[], "File import requires Windows"];
   }
   const pairs = [];
   for (const p of filePaths ?? []) {
@@ -816,7 +903,23 @@ F.readKnowledgePack = async function readKnowledgePack(process, agentId) {
   }
   const isWindows = (await F.localPlatform(process)) === "windows";
   if (!isWindows) {
-    return [[], undefined];
+    const [env, , envErr] = await baseEnv(process, { BOT_ID: agentId });
+    if (envErr != null) {
+      return [[], envErr];
+    }
+    const [listErr, names] = await run(process, POSIX_LIST_KNOWLEDGE, env);
+    if (listErr != null) {
+      return [[], listErr];
+    }
+    const docs = [];
+    for (const name of names.split("\n").filter((line) => line !== "")) {
+      const [content, readErr] = await F.readTextFile(process, F.memoryDir(process, agentId) + "/knowledge/" + name);
+      if (readErr != null) {
+        return [[], readErr];
+      }
+      docs.push({ name, size: Utf8.byteLength(content), content });
+    }
+    return [docs, undefined];
   }
   const [err, text] = await run(process, WIN_READ_KNOWLEDGE, { BOT_ID: agentId });
   if (err != null || !text || text.trim() === "") {
@@ -863,15 +966,22 @@ F.removeBotSkill = async function removeBotSkill(process, skillId) {
   return err;
 };
 
+F.writeConnections = async function writeConnections(process, document, plugin) {
+  const [env, isWindows, envErr] = await baseEnv(process, {});
+  if (envErr != null) {
+    return envErr;
+  }
+  const pack = document === "" ? "\n" : (await Utf8.base64Async(document)) + "\n" + (await Utf8.base64Async(plugin)) + "\n";
+  const [err] = await runStdin(process, isWindows ? WIN_WRITE_CONNECTIONS : POSIX_WRITE_CONNECTIONS, env, pack);
+  return err;
+};
+
 F.writeTextFile = async function writeTextFile(process, filePath, content) {
   if (typeof filePath !== "string" || filePath.trim() === "") {
     return "invalid file path";
   }
   const isWindows = (await F.localPlatform(process)) === "windows";
-  if (!isWindows) {
-    return "File export requires Windows";
-  }
-  const [err] = await runStdin(process, WIN_WRITE_FILE, { TARGET_FILE: filePath }, Model.base64(content));
+  const [err] = await runStdin(process, isWindows ? WIN_WRITE_FILE : POSIX_WRITE_FILE, { TARGET_FILE: filePath }, Model.base64(content));
   return err;
 };
 
@@ -880,11 +990,8 @@ F.readTextFile = async function readTextFile(process, filePath) {
     return ["", "invalid file path"];
   }
   const isWindows = (await F.localPlatform(process)) === "windows";
-  if (!isWindows) {
-    return ["", "File import requires Windows"];
-  }
-  const [err, text] = await run(process, WIN_READ_FILE, { TARGET_FILE: filePath });
-  return [text ?? "", err];
+  const [err, text] = await run(process, isWindows ? WIN_READ_FILE : POSIX_READ_FILE, { TARGET_FILE: filePath });
+  return [(text ?? "").replace(/^\uFEFF/, ""), err];
 };
 
 module.exports = F;

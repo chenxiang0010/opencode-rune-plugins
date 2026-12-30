@@ -4,18 +4,28 @@
 // - turns: distinct user turns that got at least one assistant step;
 // - steps: assistant messages (one model request each);
 // - LLM time: sum of (completed - created) over settled steps;
-// - tool time: sum of (completed - created) over settled tool calls;
+// - tool time: sum of (completed - streamed) over settled steps;
 // - TTFT: sum of (firstToken - created) / steps that recorded a first token;
 // - TPS: OpenCode's measure, sum of (output + reasoning) / sum of (streamed - firstToken), except for steps that
 //   arrived in one burst (see decodeWindow), which count from the request's start instead.
 
 const Pace = require("./pace");
 
-const PAGE = 200;
-const MAX_PAGES = 200;
-const TAIL = 30;
+// A plugin has 64 MB for everything, a character counts as two bytes, and going over ends it for good: no `catch` sees
+// it and nothing runs again until a reload. A message carries its screenshots whole, so what is read at once is kept
+// far below that: one page at a time for all sessions, sized by what the last one weighed, in the form that holds an
+// answer once (`Server.RequestAsync` holds it twice, as text and as JSON), and given back as soon as it is counted.
+const FIRST_PAGE = 4; // messages: nothing is known yet of how much they weigh
+const MAX_PAGE = 8; // even full of 3 MB screenshots it fits
+const RECHECK = 10; // how many of the newest messages a later read covers at least
+const PAGE_CHARS = 2 * 1024 * 1024; // what a page should weigh
+const MAX_MESSAGES = 10_000;
+const POLL = 0.015; // seconds between two looks at a page on its way
+const PAGE_TIMEOUT = 45_000; // milliseconds; the host gives up before
 const MAX_SESSIONS = 50;
-const PAUSE = 1500; // milliseconds between two reads of a session that is still moving
+const PAUSE = 1500; // milliseconds between two reads of a session
+const MAX_KEPT = 300; // messages held one by one
+const SETTLE = 2; // seconds from a turn's end until the session is saved
 // Some providers (local servers, proxies) hold a short answer back and send it in one chunk, so its tokens land a
 // few milliseconds apart and (streamed - firstToken) says nothing about how fast it was generated: hundreds of
 // tokens over 15 ms read as 20000 tok/s. A step faster than BURST_TPS is a burst, whatever its window.
@@ -35,15 +45,18 @@ function isTable(value) {
   return typeof value === "object" && value !== null;
 }
 
-function vals(t) {
-  if (Array.isArray(t)) {
-    return t;
-  }
-  return isTable(t) ? Object.values(t) : [];
-}
-
 function num(v) {
   return typeof v === "number" ? v : undefined;
+}
+
+function spent(tokens) {
+  return (num(tokens.output) ?? 0) + (num(tokens.reasoning) ?? 0);
+}
+
+// How long a step waited for its tools once the model had finished: from the last token to the step's end. Tools that
+// ran side by side count once.
+function toolWait(m) {
+  return m.type === "assistant" && m.completed !== undefined && m.streamed !== undefined ? Math.max(0, m.completed - m.streamed) : 0;
 }
 
 M.compact = function compact(raw) {
@@ -51,18 +64,6 @@ M.compact = function compact(raw) {
     return undefined;
   }
   const time = isTable(raw.time) ? raw.time : {};
-  let toolMs = 0;
-  if (raw.type === "assistant" && isTable(raw.content)) {
-    for (const part of vals(raw.content)) {
-      if (isTable(part) && part.type === "tool" && isTable(part.time)) {
-        const c = num(part.time.completed);
-        const s = num(part.time.created);
-        if (c !== undefined && s !== undefined) {
-          toolMs += Math.max(0, c - s);
-        }
-      }
-    }
-  }
   // 完整用量：输入、输出、推理和缓存读写（速度计算仍只用输出+推理）
   const rawTokens = isTable(raw.tokens) ? raw.tokens : {};
   const cache = isTable(rawTokens.cache) ? rawTokens.cache : {};
@@ -79,7 +80,7 @@ M.compact = function compact(raw) {
   const providerID = typeof rawModel.providerID === "string" ? rawModel.providerID : (typeof raw.providerID === "string" ? raw.providerID : "");
   const modelName = typeof rawModel.name === "string" ? rawModel.name : undefined;
   const model = modelID ? { id: modelID, providerID: providerID, ...(modelName ? { name: modelName } : {}) } : undefined;
-  return {
+  const m = {
     id: raw.id,
     type: String(raw.type ?? "nil"),
     created: num(time.created) ?? 0,
@@ -87,11 +88,48 @@ M.compact = function compact(raw) {
     streamed: num(time.streamed),
     completed: num(time.completed),
     tokens: tokens,
-    toolMs: toolMs,
+    toolMs: 0,
     usage: usage,
     cost: num(raw.cost) ?? 0,
     model: model,
   };
+  m.toolMs = toolWait(m);
+  return m;
+};
+
+// A message's JSON without its long inline files, so that decoding it does not copy them.
+M.withoutFiles = function withoutFiles(text) {
+  const out = [];
+  let from = 0;
+  let at = text.indexOf('"data:');
+  while (at >= 0) {
+    const end = text.indexOf('"', at + 1);
+    if (end < 0) {
+      break;
+    }
+    // An escaped quote on either side is a data URI quoted inside a text: that one stays.
+    if (end - at > 1000 && text[at - 1] !== "\\" && text[end - 1] !== "\\") {
+      out.push(text.slice(from, at + 1));
+      from = end;
+    }
+    at = text.indexOf('"data:', end);
+  }
+  return from > 0 ? out.join("") + text.slice(from) : text;
+};
+
+// One item of a page, `{ id, kind, created, text }`, reduced. Only an assistant's message holds figures: the others,
+// with the files a user attached, are not decoded.
+M.compactItem = function compactItem(item) {
+  if (item.kind !== "assistant") {
+    return M.compact({ id: item.id, type: item.kind, time: { created: item.created } });
+  }
+  return M.compact(JSON.parse(M.withoutFiles(item.text)));
+};
+
+// How many messages the next page asks for, after one of `count` that weighed `chars`.
+M.nextSize = function nextSize(count, chars) {
+  const fits = Math.floor((PAGE_CHARS * count) / Math.max(chars, 1));
+  return Math.max(1, Math.min(MAX_PAGE, count * 2, fits));
 };
 
 // The milliseconds a step's tokens are spread over for its speed: (streamed - firstToken), or for a burst the whole
@@ -177,6 +215,11 @@ M.derive = function derive(messages) {
   }
   s.turns = turnCount;
   return s;
+};
+
+// The figures of two stretches of a session, the second starting with a prompt.
+M.add = function add(a, b) {
+  return a ? Object.fromEntries(Object.keys(b).map((name) => [name, a[name] + b[name]])) : b;
 };
 
 M.sessionTps = function sessionTps(s) {
@@ -333,11 +376,15 @@ M.reconcile = function reconcile(list, read, complete) {
   return list.length - at === fresh.length && fresh.every((m, i) => same(m, list[at + i])) ? list : kept.concat(fresh);
 };
 
-// A per-session cache of compact messages: the history is read once in pages, then the newest ones again as the
-// session's messagesVersion moves, back to a message already known.
+// A per-session cache of compact messages. A session is read once, when it is first shown; from then on the server's
+// events say when each step started, got its first token, streamed and ended, with its tokens, and no message is read.
+// What only a read can fill is a gap: a turn this window did not see, a lost connection, undone messages. The figures are
+// kept between runs, so a session nothing happened to since is not read again at all.
 M.newStore = function newStore(ctx) {
   const server = ctx.GetService("Server");
   const system = ctx.GetService("System");
+  const sessions = ctx.GetService("Sessions");
+  const saved = ctx.GetService("Store").SessionValue("session-stats", "");
   const changed = ctx.CreateSignal();
   let disposed = false;
   ctx.Disposing.Connect(() => {
@@ -345,9 +392,10 @@ M.newStore = function newStore(ctx) {
   });
 
   /**
-   * @typedef {{ sessionId: string, list: Msg[], ids: Set<string>, loaded: boolean, busy: boolean, queued: boolean,
-   *   seenVersion: number, wantVersion: number, usedAt: number, rev: number, pace: any, stats?: Stats,
-   *   turn?: ReturnType<typeof M.turnSummary> }} Entry
+   * @typedef {{ serverId: string, sessionId: string, base?: Stats, list: Msg[], ids: Set<string>, size: number,
+   *   loaded: boolean, gap: boolean, busy: boolean, queued: boolean, missed: any[], usedAt: number, rev: number,
+   *   pace: any, stats?: Stats, turn?: ReturnType<typeof M.turnSummary> }} Entry
+   * `base` holds the figures of the turns before `list`. With a `gap`, events wait for the read that fills it.
    * `rev` changes with the figures: put it in a memo's version.
    */
   const entries = {};
@@ -370,54 +418,147 @@ M.newStore = function newStore(ctx) {
     }
   }
 
-  // Reads messages newest first, page by page, until `enough(read)` or the session's first one. Returns undefined when a
-  // page fails: half a history would count as a short one. Async.
-  async function read(e, limit, maxPages, enough) {
+  // New figures from the messages held.
+  function count(e) {
+    e.ids = new Set(e.list.map((m) => m.id));
+    e.stats = M.add(e.base, M.derive(e.list));
+    e.turn = M.turnSummary(e.list);
+    revs += 1;
+    e.rev = revs;
+    changed.Fire();
+  }
+
+  // Folds the oldest turns of a long session into `base`.
+  function fold(e) {
+    if (e.list.length <= MAX_KEPT) {
+      return;
+    }
+    let cut = e.list.length - MAX_KEPT / 2;
+    while (cut > 0 && e.list[cut].type !== "user") {
+      cut -= 1;
+    }
+    if (cut > 0) {
+      e.base = M.add(e.base, M.derive(e.list.slice(0, cut)));
+      e.list = e.list.slice(cut);
+    }
+  }
+
+  // Keeps a session that has come to rest, with the time it last changed: the same time later means nothing was missed.
+  function keep(key, e) {
+    task.delay(SETTLE, () => {
+      const s = disposed ? undefined : sessions.Get(e.sessionId, e.serverId);
+      if (s && !s.busy && s.updated !== undefined && entries[key] === e && e.loaded && !e.gap && !e.busy) {
+        const list = e.list.map((m) => FIELDS.map((name) => m[name] ?? null));
+        saved.Set(e.sessionId, JSON.stringify({ v: 1, server: e.serverId, updated: s.updated, base: e.base, list: list }));
+      }
+    });
+  }
+
+  function restore(e, session) {
+    let kept = undefined;
+    try {
+      kept = JSON.parse(saved.Get(e.sessionId) || "null");
+    } catch (err) {
+      kept = undefined;
+    }
+    if (!isTable(kept) || kept.v !== 1 || kept.server !== e.serverId || !Array.isArray(kept.list)) {
+      return;
+    }
+    e.base = kept.base;
+    e.list = kept.list.map((row) => Object.fromEntries(FIELDS.map((name, i) => [name, row[i] ?? undefined])));
+    e.loaded = true;
+    e.gap = session.busy === true || session.updated !== kept.updated;
+    e.ids = new Set(e.list.map((m) => m.id));
+    e.stats = M.add(e.base, M.derive(e.list));
+    e.turn = M.turnSummary(e.list);
+    revs += 1;
+    e.rev = revs;
+  }
+  // One page at a time, whichever session it is for.
+  let turn = Promise.resolve();
+  let asked = 0;
+  function readPage(e, path) {
+    const mine = turn.then(() => fetchPage(e.serverId, path));
+    turn = mine.catch(() => undefined);
+    return mine;
+  }
+
+  // `{ list, count, chars, next }`, or undefined when the page could not be read. Async.
+  async function fetchPage(serverId, path) {
+    asked += 1;
+    const version = asked;
+    const until = system.Now() + PAGE_TIMEOUT;
+    try {
+      while (!disposed) {
+        const page = takePage(serverId, path, version);
+        if (page !== undefined) {
+          return page || undefined;
+        }
+        if (system.Now() >= until) {
+          return undefined;
+        }
+        await task.wait(POLL);
+      }
+      return undefined;
+    } finally {
+      // The host keeps an answer in the plugin's memory until it is told to drop it.
+      server.Invalidate(path);
+    }
+  }
+
+  // Undefined while the page is on its way, false when it failed. Not async, so no message outlives the call.
+  function takePage(serverId, path, version) {
+    const res = server.Resource(path, version, true, { server: serverId });
+    if (res.status === "loading") {
+      return undefined;
+    }
+    if (res.status !== "ready" || !Array.isArray(res.items)) {
+      return false;
+    }
+    const page = { list: [], count: res.items.length, chars: 0, next: undefined };
+    for (const item of res.items) {
+      page.chars += item.text.length;
+      const m = M.compactItem(item);
+      if (m) {
+        page.list.push(m);
+      }
+    }
+    const next = isTable(res.json) && isTable(res.json.cursor) ? res.json.cursor.next : undefined;
+    page.next = typeof next === "string" ? next : undefined;
+    return page;
+  }
+
+  // Reads messages newest first, page by page, until one already known or the session's first. Returns undefined when a
+  // page fails: half a history would count as a short one. Past MAX_MESSAGES the oldest are left out. Async.
+  async function readNew(e) {
     const base = "/api/session/" + server.EncodeUri(e.sessionId) + "/message?limit=";
     const list = [];
-    let size = limit;
+    let size = Math.min(FIRST_PAGE, e.size);
     let from = "&order=desc";
-    for (let page = 1; page <= maxPages; page++) {
-      let res = await server.RequestAsync("GET", base + size + from);
-      // A page heavy with images can pass the host's size cap: ask for fewer messages at a time.
-      while (!res.ok && size > TAIL && !disposed) {
-        size = Math.max(TAIL, Math.floor(size / 3));
-        res = await server.RequestAsync("GET", base + size + from);
+    while (list.length < MAX_MESSAGES) {
+      let page = await readPage(e, base + size + from);
+      // The host refuses an answer over its own cap: ask for fewer messages at a time.
+      while (!page && size > 1 && !disposed) {
+        size = Math.max(1, Math.floor(size / 3));
+        page = await readPage(e, base + size + from);
       }
-      if (disposed || !res.ok || !isTable(res.json) || !isTable(res.json.data)) {
+      if (disposed || !page) {
         return undefined;
       }
-      const data = vals(res.json.data);
-      for (const raw of data) {
-        const m = M.compact(raw);
-        if (m) {
-          list.push(m);
-        }
+      for (const m of page.list) {
+        list.push(m);
       }
-      const next = isTable(res.json.cursor) ? res.json.cursor.next : undefined;
-      if (typeof next !== "string" || data.length === 0) {
+      if (page.next === undefined || page.count === 0) {
         return { list: list, complete: true };
       }
-      if (enough(list)) {
+      e.size = size = M.nextSize(page.count, page.chars);
+      if (e.loaded && list.length >= RECHECK && list.some((m) => e.ids.has(m.id))) {
         return { list: list, complete: false };
       }
       // A cursor carries its order.
-      from = "&cursor=" + server.EncodeUri(next);
+      from = "&cursor=" + server.EncodeUri(page.next);
     }
-    return { list: list, complete: undefined };
-  }
-
-  async function readNew(e) {
-    const known = (list) => list.some((m) => e.ids.has(m.id));
-    if (e.loaded) {
-      const tail = await read(e, TAIL, 1, known);
-      if (!tail || tail.complete !== undefined) {
-        return tail;
-      }
-    }
-    // The first read, or more arrived since the last one than a tail holds. Past MAX_PAGES the oldest are left out.
-    const all = await read(e, PAGE, MAX_PAGES, known);
-    return all ? { list: all.list, complete: all.complete !== false } : undefined;
+    return { list: list, complete: true };
   }
 
   async function load(key, e) {
@@ -425,8 +566,8 @@ M.newStore = function newStore(ctx) {
       return;
     }
     e.busy = true;
+    e.missed = [];
     const ticket = e.pace.begin();
-    const target = e.wantVersion;
     let answer = undefined;
     try {
       answer = await readNew(e);
@@ -440,21 +581,28 @@ M.newStore = function newStore(ctx) {
     e.pace.end(ticket, answer !== undefined);
     if (answer) {
       const list = M.reconcile(e.list, answer.list, answer.complete);
-      e.seenVersion = target;
-      if (list !== e.list || !e.loaded) {
-        e.loaded = true;
-        e.list = list;
-        e.ids = new Set(list.map((m) => m.id));
-        e.stats = M.derive(list);
-        e.turn = M.turnSummary(list);
-        revs += 1;
-        e.rev = revs;
-        changed.Fire();
+      const first = !e.loaded;
+      e.gap = false;
+      e.loaded = true;
+      if (answer.complete) {
+        e.base = undefined;
       }
+      const moved = first || answer.complete || list !== e.list;
+      e.list = list;
+      // What happened while it was being read; the read may hold some of it already.
+      const missed = e.missed;
+      e.missed = [];
+      for (const [type, data, at] of missed) {
+        apply(key, e, type, data, at);
+      }
+      fold(e);
+      if (moved || missed.length > 0) {
+        count(e);
+      }
+      keep(key, e);
     }
-    // The session moved on while we read, or the read failed: again, after a breath so streaming stays cheap. A server
-    // that keeps failing is asked only as long as something shows the session.
-    if (e.wantVersion !== e.seenVersion && e.pace.fails() <= 3) {
+    // Asked again after a pause. A server that keeps failing is asked only as long as something shows the session.
+    if (e.gap && e.pace.fails() <= 3) {
       schedule(key, e);
     }
   }
@@ -477,36 +625,145 @@ M.newStore = function newStore(ctx) {
     }
   }
 
+  // Lays one event over the messages, as the server does with its own copy. An event carries no time of its own but
+  // the step's start, so the others take the moment they arrive: some milliseconds later. True when figures changed.
+  function apply(key, e, type, data, at) {
+    if (type === "session.inbox.delivered") {
+      if (!e.list.some((m) => m.id === data.inboxID)) {
+        e.list.push({ id: data.inboxID, type: "user", created: at, tokens: 0, toolMs: 0 });
+        tellNote(key, e, data.inboxID);
+      }
+      return false;
+    }
+    if (type.startsWith("session.execution.")) {
+      if (type === "session.execution.started" || data.reason === "shutdown") {
+        return false;
+      }
+      e.list.push({ id: "idle:" + at, type: "idle", created: at, tokens: 0, toolMs: 0 });
+      return true;
+    }
+    const id = data.assistantMessageID;
+    const index = e.list.findLastIndex((m) => m.id === id);
+    if (type === "session.step.started") {
+      const m = { id: id, type: "assistant", created: num(data.started) ?? at, tokens: 0, toolMs: 0 };
+      if (index >= 0) {
+        e.list[index] = m;
+      } else {
+        e.list.push(m);
+      }
+      return true;
+    }
+    if (index < 0) {
+      // Its start was missed.
+      e.gap = true;
+      return false;
+    }
+    const m = { ...e.list[index] };
+    if (type === "session.step.first-token") {
+      m.firstToken = at;
+    } else if (type === "session.step.streamed") {
+      m.streamed = at;
+    } else if (type === "session.step.ended" || (type === "session.step.failed" && m.completed === undefined)) {
+      m.completed = at;
+      m.tokens = isTable(data.tokens) ? spent(data.tokens) : m.tokens;
+      m.toolMs = toolWait(m);
+    } else {
+      return false;
+    }
+    e.list[index] = m;
+    return type !== "session.step.first-token";
+  }
+
+  // A delivery does not say whether it is a prompt or a note of the app's own, such as a finished background task,
+  // which starts no turn. The notes are text alone, so the newest are asked for.
+  async function tellNote(key, e, id) {
+    const page = await readPage(e, "/api/session/" + server.EncodeUri(e.sessionId) + "/message?type=synthetic&limit=4&order=desc");
+    const index = e.list.findIndex((m) => m.id === id);
+    if (page && index >= 0 && page.list.some((m) => m.id === id)) {
+      e.list[index] = { ...e.list[index], type: "synthetic" };
+      count(e);
+    }
+  }
+
+  function heard(event) {
+    const data = isTable(event) ? event.data : undefined;
+    if (disposed || !isTable(data)) {
+      return;
+    }
+    const key = event.serverId + "\n" + data.sessionID;
+    const e = entries[key];
+    if (!e) {
+      return;
+    }
+    if (event.type.startsWith("session.revert.")) {
+      e.gap = true;
+      changed.Fire();
+      return;
+    }
+    const at = system.Now();
+    if (e.busy) {
+      e.missed.push([event.type, data, at]);
+      return;
+    }
+    if (!e.loaded || e.gap) {
+      return;
+    }
+    const moved = apply(key, e, event.type, data, at);
+    if (moved) {
+      count(e);
+    } else if (e.gap) {
+      changed.Fire();
+    }
+    if (moved && event.type.startsWith("session.execution.")) {
+      fold(e);
+      keep(key, e);
+    }
+  }
+  // Only events without content: a tool's result carries its screenshots.
+  for (const prefix of ["session.step.", "session.execution.", "session.inbox.delivered", "session.revert."]) {
+    server.OnEvent(prefix, { server: "*" }).Connect(heard);
+  }
+  // Events sent while the connection was down are lost.
+  server.Connected.Connect(() => {
+    for (const e of Object.values(entries)) {
+      e.gap = true;
+    }
+    changed.Fire();
+  });
+
   const store = {};
   store.changed = changed;
 
-  // What a render shows for a session. Never awaits; schedules reads as the session's messages move.
+  // What a render shows for a session. Never awaits; schedules a read when there is a gap to fill.
   // Returns [stats, turn, rev] where turn is the newest settled turn summary; stats and turn are undefined until the
-  // whole history has been read.
-  store.get = function get(serverId, sessionId, messagesVersion) {
-    const key = serverId + "\n" + sessionId;
+  // whole history is known.
+  store.get = function get(session) {
+    const key = session.serverId + "\n" + session.id;
     clock += 1;
     let e = entries[key];
     if (!e) {
       e = {
-        sessionId: sessionId,
+        serverId: session.serverId,
+        sessionId: session.id,
+        base: undefined,
         list: [],
         ids: new Set(),
+        size: FIRST_PAGE,
         loaded: false,
+        gap: true,
         busy: false,
         queued: false,
+        missed: [],
         pace: Pace.new(() => system.Now(), PAUSE),
-        seenVersion: undefined,
-        wantVersion: messagesVersion,
         usedAt: clock,
         rev: 0,
       };
+      restore(e, session);
       entries[key] = e;
       evict();
     }
     e.usedAt = clock;
-    e.wantVersion = messagesVersion;
-    if (e.seenVersion !== messagesVersion) {
+    if (e.gap) {
       schedule(key, e);
     }
     return [e.stats, e.turn, e.rev];

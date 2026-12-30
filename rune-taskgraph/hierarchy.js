@@ -3,11 +3,8 @@
 // `fetch(path)` is async and resolves to `[json, err]`.
 
 const Hierarchy = {};
+const Model = require("./model");
 
-function isEvolveReviewer(info) {
-  const meta = info.metadata;
-  return isTable(meta) && isTable(meta.evolve) && meta.evolve.reviewer === true;
-}
 
 function isTable(value) {
   return typeof value === "object" && value !== null;
@@ -126,7 +123,7 @@ Hierarchy.loadSessionFamily = async function loadSessionFamily(fetch, encode, ro
       if (page) {
         for (const info of page.children) {
           // Evolve's reviewer forks are hidden helpers, not subagents.
-          if (isTable(info) && typeof info.id === "string" && !seen[info.id] && !isEvolveReviewer(info)) {
+          if (isTable(info) && typeof info.id === "string" && !seen[info.id] && !Model.isEvolveReviewer(info)) {
             // A page that ignored the filter must not adopt strangers.
             if (info.parentID === undefined || info.parentID === null || info.parentID === page.parent) {
               const copy = Object.assign({}, info);

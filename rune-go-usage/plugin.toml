@@ -18,9 +18,6 @@ homepage = "https://github.com/anak1n-twelf/opencode-rune-usage"
 name = "displayPreferences"
 
 [[stores]]
-name = "sidebarPreferences"
-
-[[stores]]
 name = "sidebarQuota"
 
 # The Console key as versions before 0.8.0 saved it; emptied once it is in the credential store.
@@ -30,6 +27,11 @@ name = "console-key"
 # Which saved Console key is in use, never the key.
 [[stores]]
 name = "console-link"
+
+# Each session's turns as times and token counts, so one nothing happened to is not read again.
+[[stores]]
+name = "session-stats"
+scope = "session"
 
 # The last figures read, so the report opens with them.
 [[stores]]

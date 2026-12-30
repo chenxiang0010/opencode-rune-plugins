@@ -11,8 +11,8 @@
   "close": "關閉",
   "header.workspace": "工作區 {{name}}",
   "chip.label": "Go {{percent}}%",
-  "chip.limited": "Go 額度",
-  "chip.labelLeft": "Go 剩 {{percent}}%",
+  "chip.limited": "{{product}} 額度",
+  "chip.labelLeft": "{{product}} 剩 {{percent}}%",
   "stats.title": "工作階段統計",
   "stats.counts": "{{turns}} 輪 {{steps}} 步",
   "stats.speed": "{{tps}} tok/s",
@@ -293,5 +293,9 @@
   "stats.cellSession": "工作階段",
   "stats.cellFirst": "首字",
   "stats.cellModel": "模型",
-  "stats.cellTools": "工具"
+  "stats.cellTools": "工具",
+  "chip.labelUsed": "{{product}} 已用 {{percent}}%",
+  "display.plan": "Go 方案",
+  "display.planName": "顯示方案名稱（Go Plus、Go Teams）",
+  "display.planName.description": "讀取伺服器儲存的 OpenCode 帳號連線並向 opencode.ai 查詢方案名稱；只使用 OpenCode 連線。預設關閉。"
 }

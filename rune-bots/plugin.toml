@@ -8,7 +8,7 @@ description = "Persistent bots built on OpenCode agents: one continuous chat, av
 authors = ["anak1n-twelf"]
 homepage = "https://github.com/anak1n-twelf/rune-bots"
 license = "MIT"
-os = ["windows", "linux"]
+os = ["windows", "linux", "macos"]
 capabilities = ["process", "network", "server-write", "servers", "embeds", "windows", "secrets"]
 
 [[stores]]

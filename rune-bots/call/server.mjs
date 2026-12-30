@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { openAppWindow } from './lib/appwindow.mjs';
 import { loadConfig, envPath } from './lib/config.mjs';
+import { migrateCallData } from './lib/migrate.mjs';
 import { loadSettings, saveSettings, keyStatus, parseKeys, writeKeys } from './lib/settings.mjs';
 import { fishClient } from './lib/fish.mjs';
 import { createBridge, cliRunner } from './lib/bridge.mjs';
@@ -35,16 +36,34 @@ import { realpathSync } from 'node:fs';
 // The plugin folder is a junction/symlink in Rune's data dir: compare real paths or the server believes it was imported.
 const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return process.argv[1] === fileURLToPath(import.meta.url); } })();
 const dir = path.dirname(fileURLToPath(import.meta.url));
+// Runtime files come from the plugin folder; everything the user saves (.env, call settings, projects, jobs) lives in
+// the plugin's data folder (RUNE_CALL_DATA_DIR), outside a package folder that is replaced on every update. Standalone
+// runs without the variable keep the old layout next to server.mjs.
+const dataDir = process.env.RUNE_CALL_DATA_DIR || dir;
+if (dataDir !== dir) {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+  } catch (e) {
+    console.error('call data folder: ' + ((e && e.code) || 'error'));
+  }
+  // Earlier versions kept .env and settings inside the call folder. On first run with a data folder, copy the files
+  // that are not there yet from the old call folder and from the old manual install (<data>/rune-opencode/plugins/bots/call).
+  migrateCallData({
+    dataDir,
+    legacyDirs: [dir, path.join(path.dirname(path.dirname(dataDir)), 'plugins', 'bots', 'call')],
+    log: (line) => { __lg(line); console.error(line); },
+  });
+}
 const pub = path.join(dir, 'public');
 // The app picks this port for the server it starts. Read before .env joins: only a server the app started has it, and
 // /api/health repeats it, so a window can tell its own server from another window's on the same address.
 const servePort = Number(process.env.OPENCODE_SERVE_PORT) || 0;
-const cfg = loadConfig(dir);
+const cfg = loadConfig(dataDir, dir);
 __lg('boot port=' + (process.env.PORT || cfg.port) + ' token=' + (process.env.BRIDGE_TOOL_TOKEN || '').length);
 // No exit without a Fish key: the server must run so Rune's Settings can save the keys it is missing.
 if (!cfg.key) console.error('FISH_API_KEY is not set: Fish calls are off until a key is saved (Settings › Bots or .env)');
 let fish = fishClient(cfg);
-const settingsFile = process.env.RUNE_CALL_SETTINGS_FILE || path.join(dir, 'callsettings.json');
+const settingsFile = process.env.RUNE_CALL_SETTINGS_FILE || path.join(dataDir, 'callsettings.json');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 const readJson = async (req, limit = 1e5) => { const b = await readBody(req, limit); try { return JSON.parse(b || '{}') ?? {}; } catch { return {}; } };
@@ -129,7 +148,7 @@ const ended = new Map(); // sessions that hung up here: their chat (incl. the ca
 let endsCount = 0; // hang-ups so far, in /api/health: the plugin closes the call tab when it grows
 let settingsCount = 0; // saves of the call options, from the page or from Settings
 let lastBot = ''; // whose call the newest hang-up or close was: the plugin closes that bot's tab
-const botIdOf = (v) => (typeof v === 'string' && /^[\w.-]{1,120}$/.test(v) ? v : '');
+const botIdOf = (v) => (typeof v === 'string' && /^(?!\.{1,2}$)[\w.-]{1,120}$/.test(v) ? v : '');
 // The plugin half reads these lines from our stdout (lib/feeds.mjs).
 function announce() {
   if (isMain) process.stdout.write(eventLine({ ends: endsCount, closes: closeCount, callLogs: callLogs.last, liveAnswers: liveAnswers.last, settings: settingsCount, bot: lastBot }));
@@ -155,7 +174,7 @@ function recordCall(body) {
   };
   // Save verbatim transcript under ~/.config/opencode/bots/<botId>/calls/ (same home as MEMORY.md)
   // so the chat prompt stays a single clean line instead of dumping a raw transcript wall.
-  if (entry.botId && /^[\w.-]{1,80}$/.test(entry.botId) && transcript.length > 0) {
+  if (entry.botId && /^(?!\.{1,2}$)[\w.-]{1,80}$/.test(entry.botId) && transcript.length > 0) {
     try {
       const callsDir = path.join(homedir(), '.config', 'opencode', 'bots', entry.botId, 'calls');
       mkdirSync(callsDir, { recursive: true });
@@ -241,9 +260,9 @@ async function defaultDownload({ url, method = 'GET', headers = {}, body }) {
   return buf;
 }
 function defaultPlay(file) { // resolves with a stop() once the player has started; the temp file is removed on exit
-  if (process.platform !== 'win32') throw new Error('voice preview plays on Windows only');
+  if (process.platform !== 'win32' && process.platform !== 'darwin') throw new Error('voice preview plays on Windows and macOS only');
   const env = childEnv({ RUNE_PREVIEW_FILE: file });
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', PREVIEW_PS], { env, windowsHide: true, stdio: 'ignore' });
+  const child = process.platform === 'darwin' ? spawn('/usr/bin/afplay', ['-t', '30', file], { env, stdio: 'ignore' }) : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', PREVIEW_PS], { env, windowsHide: true, stdio: 'ignore' });
   const done = new Promise((ok) => { child.on('exit', ok); child.on('error', ok); });
   return { done, stop: () => { try { child.kill(); } catch {} } };
 }
@@ -264,8 +283,8 @@ function stopPreview() {
 // -> [status, body]. Bodies carry a short reason only, never a key or upstream text.
 async function voicePreview({ provider, voiceId, botId } = {}) {
   if (provider !== 'fish' && provider !== 'elevenlabs' && provider !== 'openai') return [400, { ok: false, reason: 'unknown provider' }];
-  if (voiceId !== undefined && voiceId !== '' && (typeof voiceId !== 'string' || !/^[0-9a-f]{32}$/.test(voiceId))) return [400, { ok: false, reason: 'bad voice' }];
-  if (botId !== undefined && (typeof botId !== 'string' || !/^[\w.-]{1,80}$/.test(botId))) return [400, { ok: false, reason: 'bad bot' }];
+  if (voiceId !== undefined && voiceId !== '' && (typeof voiceId !== 'string' || !(/^[0-9a-f]{32}$/.test(voiceId) || (provider === 'openai' && voiceId === 'openai-luciernaga')))) return [400, { ok: false, reason: 'bad voice' }];
+  if (botId !== undefined && (typeof botId !== 'string' || !/^(?!\.{1,2}$)[\w.-]{1,80}$/.test(botId))) return [400, { ok: false, reason: 'bad bot' }];
   const id = voiceId || defaultVoiceFor(botId, provider);
   const voice = voiceListFor(provider).find((v) => v.id === id);
   if (!voice) return [400, { ok: false, reason: 'unknown voice' }];
@@ -274,7 +293,7 @@ async function voicePreview({ provider, voiceId, botId } = {}) {
     const key = process.env.OPENAI_API_KEY;
     if (!key) return [503, { ok: false, reason: 'no key' }];
     spec = { url: 'https://api.openai.com/v1/audio/speech', method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-4o-mini-tts', voice: OPENAI_VOICES[id], input: OPENAI_SAMPLE[voice.lang] || OPENAI_SAMPLE.en, response_format: 'mp3' }) };
+      body: JSON.stringify({ model: 'gpt-4o-mini-tts', voice: OPENAI_VOICES[id] || 'marin', input: OPENAI_SAMPLE[voice.lang] || OPENAI_SAMPLE.en, response_format: 'mp3' }) }; // Luciérnaga is GPT-Live-only: preview with the default TTS voice, never undefined
   } else {
     if (provider === 'fish' ? !cfg.key : !process.env.ELEVENLABS_API_KEY) return [503, { ok: false, reason: 'no key' }];
     const u = provider === 'elevenlabs' ? await elevenSample(id) : await voiceSample(id);
@@ -385,7 +404,7 @@ export const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const keys = parseKeys(await readJson(req));
         if (!keys) return send(res, 400, { error: 'bad keys' });
-        writeKeys(envPath(dir), keys);
+        writeKeys(envPath(dataDir), keys);
         applyKeys();
         return send(res, 200, { ok: true, keys: keyStatus() });
       }
@@ -757,9 +776,9 @@ if (isMain) {
 
   // Optional / legacy OpenCode bridge on its own port (only needed if using cloudflared tunnel webhooks or custom LLM).
   if (process.env.BRIDGE_TOOL_TOKEN) {
-    const projFile = path.join(dir, 'projects.json');
+    const projFile = path.join(dataDir, 'projects.json');
     const projects = existsSync(projFile) ? JSON.parse(readFileSync(projFile, 'utf8')) : {};
-    const bridge = createBridge({ token: process.env.BRIDGE_TOOL_TOKEN, projects, run: cliRunner({ cli }), storeFile: path.join(dir, 'jobs.json') });
+    const bridge = createBridge({ token: process.env.BRIDGE_TOOL_TOKEN, projects, run: cliRunner({ cli }), storeFile: path.join(dataDir, 'jobs.json') });
     const port = Number(process.env.BRIDGE_PORT || 8788);
     http.createServer((req, res) => {
       const pathname = (req.url || '').split('?')[0]; // ignore any query string for the not-running checks below

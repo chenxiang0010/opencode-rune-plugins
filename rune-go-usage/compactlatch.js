@@ -15,14 +15,50 @@ function createCompactLatch(options) {
   const minHoldMs = opts.minHoldMs !== undefined ? opts.minHoldMs : 800;
   const oscillationMs = opts.oscillationMs !== undefined ? opts.oscillationMs : 1500;
   const maxHoldMs = opts.maxHoldMs !== undefined ? opts.maxHoldMs : 60000;
+  const stateIdleMs = 24 * 60 * 60 * 1000;
+  const maxStates = 64;
 
   const states = new Map();
   let disposed = false;
 
+  function prune(keepKey) {
+    const t = now();
+    for (const [key, st] of states) {
+      if (key !== keepKey && st.timerId === null && t - st.usedAt > stateIdleMs) {
+        states.delete(key);
+      }
+    }
+    if (states.size < maxStates) {
+      return;
+    }
+    const idle = [];
+    for (const [key, st] of states) {
+      if (key !== keepKey && st.timerId === null) {
+        idle.push([key, st]);
+      }
+    }
+    idle.sort((a, b) => a[1].usedAt - b[1].usedAt);
+    for (const [key] of idle) {
+      if (states.size < maxStates) {
+        break;
+      }
+      states.delete(key);
+    }
+  }
+
   function stateFor(key) {
     let st = states.get(key);
     if (!st) {
-      st = { shown: undefined, hold: minHoldMs, holdUntil: 0, fullSince: undefined, compactSince: 0, timerId: null };
+      prune(key);
+      st = {
+        shown: undefined,
+        hold: minHoldMs,
+        holdUntil: 0,
+        fullSince: undefined,
+        compactSince: 0,
+        timerId: null,
+        usedAt: 0,
+      };
       states.set(key, st);
     }
     return st;
@@ -39,6 +75,7 @@ function createCompactLatch(options) {
   function resolve(key, hostCompact) {
     const t = now();
     const st = stateFor(key);
+    st.usedAt = t;
 
     if (hostCompact === true) {
       if (st.shown !== "compact") {

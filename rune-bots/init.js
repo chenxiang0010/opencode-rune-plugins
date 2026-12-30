@@ -9,6 +9,7 @@ const Routines = require("./routines");
 const Chat = require("./chat");
 const View = require("./view");
 const Avatar = require("./avatar");
+const Activity = require("./activity");
 const AgentFile = require("./agentfile");
 const Workspace = require("./workspace");
 const AgentScope = require("./agent-scope");
@@ -19,6 +20,9 @@ const ContextRunner = require("./context-runner");
 const ContextSettings = require("./context-settings");
 const PromptSync = require("./prompt-sync");
 const Handoff = require("./handoff");
+const Connections = require("./connections");
+const createConnections = require("./connections-runner");
+const BloodPi = require("./bloodpi");
 
 // The phone feature in call/ is internal and optional: a missing folder, a broken module or an older host leaves the
 // plugin exactly as it was.
@@ -37,7 +41,7 @@ function clock() {
 }
 
 /**
- * @typedef {{ state: string, since: number, prev: string | null, prevAge: number, changed: number, busySince: number, wasBusy: boolean }} Live
+ * @typedef {{ state: string, since: number, prev: string | null, prevAge: number, changed: number, wasBusy: boolean }} Live
  */
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -53,7 +57,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
 	// Pin the file and path backends from the host's OS before any bot write. "App" is absent on older hosts, so guard
 	// the read: each backend then keeps its own PowerShell-first probe as the fallback. setPlatform ignores values it
-	// does not know ("macos", "web"), so those also fall back to the probe.
+	// does not know ("web"), so those also fall back to the probe.
 	let appService = null;
 	let value;
 	try {
@@ -65,6 +69,11 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 	AgentFile.setPlatform(value);
 	Workspace.setPlatform(value);
+	try {
+		AgentFile.setDialogs(ctx.GetService("Workspace"));
+	} catch (e) {
+		// No Workspace service: Windows has its own dialogs; elsewhere importing and exporting say so.
+	}
 	try {
 		AgentFile.setHttp(ctx.GetService("Http"));
 	} catch (e) {
@@ -105,6 +114,8 @@ module.exports = plugin.defineWindow((ctx) => {
 	};
 	// The optional call feature (call/): created below, after every helper it needs exists.
 	let call = null;
+	// Optional BloodPi status export (off by default): created below, after statusOf exists.
+	let bloodpi = null;
 	const bots = store.Value("bots", {});
 	const prefs = store.Value("prefs", { sidebarSize: "medium", followPointer: true, defaultMaterial: "solid", recent: [] });
 	const changed = ctx.CreateSignal();
@@ -115,6 +126,8 @@ module.exports = plugin.defineWindow((ctx) => {
 	const status = ctx.CreateSignal();
 	const routines = ctx.CreateSignal();
 	let disposed = false;
+	// Set once the connections feature exists, below; the saves above it call this.
+	let syncConnections = () => {};
 	let focused = true;
 	let clockOn = false;
 	// How long the animation clock keeps its pace after the last render that drew an animated avatar.
@@ -333,62 +346,6 @@ module.exports = plugin.defineWindow((ctx) => {
 		nextPrefs[key] = value;
 		prefs.Set(nextPrefs);
 		changed.Fire();
-	}
-
-	// The call server's bridge token, made once per window: it goes in front of the OpenCode tools the server exposes.
-	// Provider keys are not here any more: they live in call/.env, which the server loads itself when it starts.
-	let bridgeToken = "";
-
-	// The host's own random id. Measured builds answer with nothing usable (no string at all, or one shorter than the 16
-	// characters the server wants), so the value is checked rather than trusted: up to four are joined, each stripped to
-	// [A-Za-z0-9], and only 16 or more are accepted.
-	function hostToken() {
-		let id = "";
-		for (let attempt = 0; attempt < 4; attempt++) {
-			let part = null;
-			try {
-				part = system.RandomId();
-			} catch (e) {
-				part = null;
-			}
-			if (typeof part === "string") {
-				id += part.replace(/[^A-Za-z0-9]/g, "");
-			}
-			if (id.length >= 16) {
-				break;
-			}
-		}
-		return id;
-	}
-
-	// 24 random hex characters plus the clock's low bits: 32 characters, the shape the server expects, and nothing that
-	// came from a provider key.
-	function fallbackToken() {
-		let hex = "";
-		while (hex.length < 24) {
-			hex += Math.floor(Math.random() * 0x100000000)
-				.toString(16)
-				.padStart(8, "0");
-		}
-		return (hex.slice(0, 24) + Date.now().toString(16).slice(-8)).slice(0, 32);
-	}
-
-	function getBridgeToken() {
-		if (bridgeToken === "") {
-			let token = "";
-			try {
-				token = hostToken();
-			} catch (e) {
-				token = "";
-			}
-			if (token.length < 16) {
-				token = fallbackToken();
-			}
-			bridgeToken = token;
-			// Length only, never the token itself: this is the shared host log.
-			deps.log("bridge token length " + String(bridgeToken.length));
-		}
-		return bridgeToken;
 	}
 
 	function selectedBot() {
@@ -640,8 +597,12 @@ module.exports = plugin.defineWindow((ctx) => {
 
 	async function writeFiles(bot) {
 		const started = Math.floor(Date.now() / 1000);
+		const stamp = Model.promptStamp(profile());
 		const err = await writeFilesNow(bot);
 		if (err == null) {
+			if (bot.owned === true && getBots()[bot.id]?.promptStamp !== stamp) {
+				updateBot(bot.id, { promptStamp: stamp });
+			}
 			// Whatever this write carried is on disk now: a rewrite held back before it started has nothing left to do.
 			const held = PromptSync.pending(promptPending, bot.id);
 			if (held != null && (typeof held.since !== "number" || held.since < started)) {
@@ -665,6 +626,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		return await AgentFile.write(process, bot, getPrefs().mainBot === bot.id, {
 			call: call != null && call.available() === true,
+			profile: profile(),
 		});
 	}
 
@@ -897,11 +859,15 @@ module.exports = plugin.defineWindow((ctx) => {
 		let entry = live[bot.id];
 		if (entry == null) {
 			const now = clock();
-			entry = { state: "idle", since: now, prev: null, prevAge: 0, changed: now - 10, busySince: 0, wasBusy: false };
+			entry = { state: "idle", since: now, prev: null, prevAge: 0, changed: now - 10, wasBusy: false };
 			live[bot.id] = entry;
 		}
 		return entry;
 	}
+
+	// One celebration and the rest after it; the avatar starts the next one at 6.2 s.
+	const DONE_S = 6;
+	const activity = Activity.make();
 
 	function setState(entry, state, now) {
 		if (entry.state !== state) {
@@ -913,8 +879,8 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 	}
 
-	// The one timer tickLive needs: it is set only for a state that time changes by itself (a thinking beat
-	// turning into working, a done state returning to idle), always for the earliest such deadline.
+	// The one timer tickLive needs: it is set only for a state that time changes by itself (a tool that ended
+	// a moment ago, a done state returning to idle), always for the earliest such deadline.
 	function scheduleTick(at) {
 		const now = clock();
 		const when = at <= now ? now + 0.05 : at;
@@ -936,7 +902,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		});
 	}
 
-	// The bot's state from its session: waiting while it needs the user, thinking then working while a turn runs,
+	// The bot's state from its session: waiting while it needs the user, working while a tool runs, thinking in the rest of a turn,
 	// done for a while after it, blocked when the turn failed, idle otherwise. "waiting" needs the detailed status
 	// (1.15+); on 1.13 the busy and lastErrorStatus pair drives the rest as before. Driven by Sessions.Changed and
 	// by the deadlines scheduled here, never by a polling loop.
@@ -951,17 +917,12 @@ module.exports = plugin.defineWindow((ctx) => {
 			const status = session != null && typeof session.status === "string" ? session.status : null;
 			const waiting = status === "waiting-permission" || status === "waiting-question";
 			const busy = session != null && (session.busy === true || status === "busy");
+			let workingUntil = 0;
 			if (waiting) {
-				if (!entry.wasBusy) {
-					entry.busySince = now;
-				}
 				setState(entry, "waiting", now);
 			} else if (busy) {
-				// A turn resuming after a permission or a question starts its thinking beat again.
-				if (!entry.wasBusy || entry.state === "waiting") {
-					entry.busySince = now;
-				}
-				setState(entry, now - entry.busySince < 2.2 ? "thinking" : "working", now);
+				workingUntil = activity.workingUntil(bot.sessionId, now);
+				setState(entry, workingUntil > 0 ? "working" : "thinking", now);
 			} else if (entry.wasBusy) {
 				const failed = status === "error" || (session != null && session.lastErrorStatus != null);
 				setState(entry, failed ? "blocked" : "done", now);
@@ -969,20 +930,22 @@ module.exports = plugin.defineWindow((ctx) => {
 				setState(entry, "blocked", now);
 			} else if (entry.state === "waiting") {
 				setState(entry, "idle", now);
-			} else if (entry.state === "done" && now - entry.since > 8) {
+			} else if (entry.state === "done" && now - entry.since > DONE_S) {
 				setState(entry, "idle", now);
 			}
 			entry.wasBusy = busy || waiting;
+			if (!entry.wasBusy && bot.sessionId != null) {
+				activity.clear(bot.sessionId);
+			}
 			if (entry.state !== before) {
 				moved = true;
 			}
-			if (entry.state === "thinking") {
-				const due = entry.busySince + 2.2;
-				if (due > now && (nextAt == null || due < nextAt)) {
-					nextAt = due;
+			if (workingUntil > 0 && workingUntil < Infinity) {
+				if (nextAt == null || workingUntil < nextAt) {
+					nextAt = workingUntil;
 				}
 			} else if (entry.state === "done") {
-				const due = entry.since + 8.05;
+				const due = entry.since + DONE_S + 0.05;
 				if (due > now && (nextAt == null || due < nextAt)) {
 					nextAt = due;
 				}
@@ -994,10 +957,38 @@ module.exports = plugin.defineWindow((ctx) => {
 		if (moved) {
 			status.Fire();
 		}
+		if (bloodpi != null) {
+			bloodpi.notify();
+		}
 	}
 
 	function statusOf(bot) {
 		return liveOf(bot).state;
+	}
+
+	bloodpi = BloodPi.new(ctx, {
+		enabled: () => getPrefs().bloodpi === true,
+		bots: () => Object.values(getBots()),
+		stateOf: (bot) => statusOf(bot),
+		sessionOf: (bot) => {
+			if (bot == null || bot.sessionId == null) {
+				return null;
+			}
+			try {
+				return sessions.Get(bot.sessionId);
+			} catch (e) {
+				return null;
+			}
+		},
+	});
+	try {
+		changed.Connect(() => {
+			if (bloodpi != null) {
+				bloodpi.notify();
+			}
+		});
+	} catch (e) {
+		// No signal: tickLive and the module's own slow heartbeat still refresh it.
 	}
 
 	// Five clicks inside 1.2 s celebrate with the avatar's own `done` pose (spin, lift, ribbons).
@@ -1230,6 +1221,10 @@ module.exports = plugin.defineWindow((ctx) => {
 			const listedId = typeof existingAgent.id === "string" && existingAgent.id !== "" ? existingAgent.id : "";
 			const listedName = typeof existingAgent.name === "string" && existingAgent.name !== "" ? existingAgent.name : "";
 			canonicalId = listedId !== "" ? listedId : listedName !== "" ? listedName : adoptId;
+			if (all[canonicalId] != null) {
+				fail(t("new.adoptAlreadyBot"));
+				return null;
+			}
 		}
 		const id = adopting ? canonicalId : Model.slug(spec.name, taken);
 		const base = spec.base ?? "build";
@@ -1310,11 +1305,12 @@ module.exports = plugin.defineWindow((ctx) => {
 			bot.directory = directory;
 			const [sessionId, err] = await Chat.createSession(deps, id, directory);
 			if (err != null || sessionId == null) {
+				// As with the folder above: its files are written, so it is kept, and opening it asks for the chat again.
 				fail(err ?? t("toast.noSession"));
-				return null;
+			} else {
+				await Chat.renameSession(deps, sessionId, spec.name);
+				bot.sessionId = sessionId;
 			}
-			await Chat.renameSession(deps, sessionId, spec.name);
-			bot.sessionId = sessionId;
 		}
 		markBotOwner(bot, bot.sessionId);
 		const nextBots = { ...getBots() };
@@ -1353,6 +1349,13 @@ module.exports = plugin.defineWindow((ctx) => {
 			delete nextBots[bot.id];
 			setBots(nextBots);
 			setPref("selected", made.id);
+			// The old agent loses its access now, and the bot keeps what the user gave it.
+			const held = Object.fromEntries(Connections.granted(bot).map((service) => [service.id, Connections.level(bot, service.id)]));
+			if (Object.keys(held).length > 0) {
+				saveBot(made.id, { connections: held }, true, "connections");
+			} else {
+				syncConnections();
+			}
 		}
 		return made;
 	}
@@ -1398,7 +1401,13 @@ module.exports = plugin.defineWindow((ctx) => {
 			}
 			patch.history = history;
 		}
+		if (patch.permission !== undefined && (patch.permission === "readonly" || before.permission === "readonly") && before.connections != null) {
+			patch.connections = Connections.readOnly(patch.connections ?? before.connections);
+		}
 		updateBot(id, patch);
+		if (patch.connections !== undefined || patch.permission !== undefined) {
+			syncConnections();
+		}
 		if (patch.name != null && patch.name !== before.name) {
 			pendingRename[id] = true;
 		}
@@ -1455,6 +1464,8 @@ module.exports = plugin.defineWindow((ctx) => {
 			server.Invalidate("/api/agent");
 			refreshAgents();
 			if (err != null) {
+				// Keep it pending so the context tick writes it again.
+				promptPending = { ...promptPending, [id]: { pendingSince: 0, reasons: burst } };
 				fail(err);
 			} else if (!quiet) {
 				toast.Show({ title: t("toast.saved"), variant: "success" });
@@ -1476,6 +1487,59 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		saveBot(id, { memories, archive }, origin !== "manual", origin === "automatic" ? "memory-auto" : "user");
 		return [true, null];
+	}
+
+	// What all the bots know about the user (Settings are one record, so it is one list for all). The bots' files catch up
+	// in flushPrompts, when each chat rests. Returns [saved, reason] with reason "secret" | "empty" | "protected" | "full".
+	const profile = () => Model.profileOf(getPrefs());
+	function addProfile(text, origin, topic) {
+		const [next, reason] = Model.rememberProfile(profile(), text, origin, topic);
+		if (next == null) {
+			return [false, reason];
+		}
+		setPref("profile", next);
+		return [true, null];
+	}
+	function removeProfile(factId) {
+		setPref("profile", profile().filter((fact) => fact.id !== factId));
+	}
+	// Moves one memory of a bot to the profile.
+	function shareMemory(id, memoryId) {
+		const memory = (getBots()[id]?.memories ?? []).find((entry) => entry.id === memoryId);
+		if (memory == null) {
+			return [false, null];
+		}
+		const result = addProfile(memory.text, memory.origin === "manual" ? "manual" : "automatic", memory.topic);
+		if (result[0] || result[1] == null) {
+			editMemory(id, memoryId, null);
+		}
+		return result;
+	}
+
+	// Keeps a fact a bot learned: in the profile when it is for everyone, else (or when the profile is full) its own.
+	function learn(id, text, topic, shared) {
+		if (shared) {
+			const [saved, reason] = addProfile(text, "automatic", topic);
+			if (saved || reason !== "full") {
+				const rest = saved ? Model.withoutTopic(getBots()[id] ?? {}, topic) : undefined;
+				if (rest != null) {
+					saveBot(id, rest, true, "memory-auto");
+				}
+				return [saved, reason];
+			}
+		}
+		return addMemory(id, text, "automatic", null, topic);
+	}
+	// A fact from a turn that used outside tools: the user says yes (it becomes a memory) or no (it is dropped).
+	// Returns [saved, reason] like addMemory.
+	function resolvePending(id, factId, keep) {
+		const fact = (getBots()[id]?.pending ?? []).find((entry) => entry.id === factId);
+		if (fact == null) {
+			return [false, null];
+		}
+		const result = keep ? learn(id, fact.text, fact.topic, fact.shared === true) : [false, null];
+		updateBot(id, { pending: (getBots()[id]?.pending ?? []).filter((entry) => entry.id !== factId) });
+		return result;
 	}
 
 	// Returns [saved, reason] with reason "empty" | "protected" | null.
@@ -1549,6 +1613,36 @@ module.exports = plugin.defineWindow((ctx) => {
 		externalSeen[bot.id] = seen;
 		return true;
 	}
+	// The last line of each bot's chat, for the sidebar layouts that show it. It comes from the reads below, so it costs
+	// no request, and it is only kept in memory. A reply that lands while its chat is not the one on screen is unread.
+	const lastLines = {};
+	function noteLastLine(bot, messages) {
+		const line = Model.lastLine(messages, isUserTurn);
+		const before = lastLines[bot.id];
+		if (line == null) {
+			delete lastLines[bot.id];
+		} else {
+			const known = before != null && before.sessionId === bot.sessionId;
+			const fresh = known && before.id !== line.id;
+			line.sessionId = bot.sessionId;
+			line.unread = known && !line.mine && (fresh || before.unread) && routedSessionId() !== bot.sessionId;
+			lastLines[bot.id] = line;
+		}
+		if ((line?.id ?? "") !== (before?.id ?? "") || line?.text !== before?.text) {
+			status.Fire();
+		}
+	}
+	function lastLine(bot) {
+		const line = lastLines[bot.id];
+		if (line == null || line.sessionId !== bot.sessionId) {
+			return null;
+		}
+		if (line.unread && routedSessionId() === bot.sessionId) {
+			line.unread = false;
+		}
+		return line;
+	}
+
 	let reviewTick = 0;
 	async function reviewMemories() {
 		reviewTick += 1;
@@ -1556,13 +1650,14 @@ module.exports = plugin.defineWindow((ctx) => {
 			if (bot.sessionId != null) {
 				const session = sessions.Get(bot.sessionId);
 				let due = false;
+				let reviewedVersion = null;
 				if (session != null) {
 					due = !session.busy && reviewed[bot.id] !== session.messagesVersion;
 					if (due) {
-						reviewed[bot.id] = session.messagesVersion;
+						reviewedVersion = session.messagesVersion;
 					}
 				} else {
-					due = reviewTick % 5 === 0 && (await externalMoved(bot));
+					due = (reviewTick === 1 || reviewTick % 5 === 0) && (await externalMoved(bot));
 				}
 				if (due) {
 					// 100, not 20: a long turn (many tool steps) can push the user message that started it out of a
@@ -1573,10 +1668,18 @@ module.exports = plugin.defineWindow((ctx) => {
 						delete externalSeen[bot.id];
 						continue;
 					}
+					if (reviewedVersion != null) {
+						reviewed[bot.id] = reviewedVersion;
+					}
+					noteLastLine(bot, messages);
 					const cursor = bot.memoryCursor ?? "";
 					let newest = cursor;
+					const unread = Model.unreadFrom(messages, cursor);
+					let asked = 0;
 					let userTurn = false;
-					for (const message of messages) {
+					let outside = false;
+					let said = "";
+					for (const [index, message] of messages.entries()) {
 						const messageId = typeof message === "object" && message !== null ? String(message.id ?? "") : "";
 						const role = Model.roleOf(message);
 						// Only an assistant reply still streaming stops the scan, so the cursor does not pass it.
@@ -1586,14 +1689,32 @@ module.exports = plugin.defineWindow((ctx) => {
 						}
 						if (role === "user") {
 							userTurn = isUserTurn(message);
-						} else if (messageId > cursor && role === "assistant" && userTurn) {
+							outside = false;
+							said = Model.textOf(message);
+						}
+						outside = outside || (role === "assistant" && Model.usedOutsideTools(message));
+						if (index >= unread && role === "assistant" && userTurn) {
 							for (const fact of Model.rememberTags(Model.textOf(message))) {
-								addMemory(bot.id, fact.text, "automatic", null, fact.topic);
+								// After outside tools, somebody else's text may be behind the bot's wording (mail, a web page): only
+								// the user's own sentence is kept without asking. For the rest, the user decides.
+								const text = outside ? Model.userWords(fact.quote, said) : fact.text;
+								if (text != null) {
+									learn(bot.id, text, fact.topic, fact.shared === true);
+									continue;
+								}
+								const pending = Model.queueFact(getBots()[bot.id] ?? bot, fact.text, fact.topic, fact.shared === true ? profile() : undefined);
+								if (pending != null) {
+									updateBot(bot.id, { pending });
+									asked += 1;
+								}
 							}
 						}
-						if (messageId > newest) {
+						if (index >= unread && messageId !== "") {
 							newest = messageId;
 						}
+					}
+					if (asked > 0) {
+						toast.Show({ title: t("memory.pending.toast", { name: bot.name }), description: t("memory.pending.toast.description"), variant: "default" });
 					}
 					if (newest !== cursor) {
 						updateBot(bot.id, { memoryCursor: newest });
@@ -1927,14 +2048,15 @@ module.exports = plugin.defineWindow((ctx) => {
 		if (bot == null) {
 			return;
 		}
-		// Routines outlive the record: delete the bot's automations first so they stop firing. Errors are shown but do
-		// not keep the bot from being removed.
+		// Routines outlive the record: delete the bot's automations first so they stop firing. If one cannot be deleted,
+		// or the files cannot be removed, the bot stays so the user can try again.
 		let directory = bot.directory;
 		const sessionId = bot.sessionId;
 		if ((typeof directory !== "string" || directory === "") && sessionId != null) {
 			const session = sessions.Get(sessionId);
 			directory = session != null && typeof session.directory === "string" ? session.directory : null;
 		}
+		let failed = false;
 		const cleanupAutomations = async () => {
 			const [automations, listErr] = await loadAutomations(directory);
 			if (listErr != null) {
@@ -1942,6 +2064,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				const lower = listErr.toLowerCase();
 				if (!(lower.includes("disabled") || lower.includes("403") || lower.includes("404"))) {
 					fail(listErr);
+					failed = true;
 				}
 				return;
 			}
@@ -1961,10 +2084,9 @@ module.exports = plugin.defineWindow((ctx) => {
 							deleted = false;
 							deleteErr = e;
 						}
-						if (!deleted) {
-							fail(errorText(deleteErr));
-						} else if (deleteErr != null) {
-							fail(deleteErr);
+						if (deleteErr != null && !String(errorText(deleteErr)).includes("404")) {
+							failed = true;
+							fail(deleted ? deleteErr : errorText(deleteErr));
 						}
 					}
 				}
@@ -1973,7 +2095,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		try {
 			await cleanupAutomations();
 		} catch (e) {
+			failed = true;
 			fail(errorText(e));
+		}
+		if (failed) {
+			return;
 		}
 		if (bot.owned === true) {
 			// A write still running would put the files back after they are removed; new ones are refused now.
@@ -1986,12 +2112,18 @@ module.exports = plugin.defineWindow((ctx) => {
 				err = errorText(e);
 			}
 			if (err != null) {
+				delete removing[bot.id];
 				fail(err);
+				return;
 			}
 		}
 		const nextBots = { ...getBots() };
 		delete nextBots[bot.id];
 		delete live[bot.id];
+		delete bursts[bot.id];
+		delete lastPress[bot.id];
+		delete reviewed[bot.id];
+		View.forgetBot(bot.id);
 		// Per-bot bookkeeping of the context work: a bot made later with the same id must start clean.
 		promptPending = PromptSync.clear(promptPending, bot.id);
 		delete foldedBots[bot.id];
@@ -2001,6 +2133,8 @@ module.exports = plugin.defineWindow((ctx) => {
 		delete pendingReasons[bot.id];
 		setBots(nextBots);
 		delete removing[bot.id];
+		// A bot made later with the same id must not find this one's access.
+		syncConnections();
 		// Clear the deleted bot's session ownership after the record is gone (other bots sharing it keep theirs).
 		clearBotOwner(sessionId);
 		setPref("selected", undefined);
@@ -2038,6 +2172,43 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 	});
 
+	// A routine that fails only showed in the Routines tab, so nobody knew unless they opened it. Each failed run is
+	// told once. The list is read every five minutes, and only for bots that have routines.
+	const toldFailures = {};
+	async function reportFailedRoutines() {
+		for (const bot of Object.values(getBots())) {
+			const meta = bot.routineMeta ?? {};
+			if (Object.keys(meta).length === 0) {
+				continue;
+			}
+			const [automations, listErr] = await loadAutomations(bot.directory);
+			if (listErr != null) {
+				continue;
+			}
+			for (const automation of automations) {
+				const id = automation?.id;
+				if (typeof id !== "string" || meta[id] == null || automation.lastOutcome !== "failed") {
+					continue;
+				}
+				const run = String(automation.lastRunAt ?? automation.runCount ?? "");
+				if (toldFailures[id] !== run) {
+					toldFailures[id] = run;
+					toast.Show({ title: t("toast.routineFailed"), description: bot.name + ": " + String(automation.name ?? id), variant: "error" });
+				}
+			}
+		}
+	}
+	task.spawn(async () => {
+		while (!disposed) {
+			await task.wait(300);
+			try {
+				await reportFailedRoutines();
+			} catch (e) {
+				// The next check tries again.
+			}
+		}
+	});
+
 	// Proactive compaction (context-runner.js, context-policy.js): every turn resends the whole session, so a bot's chat
 	// is folded once it reaches the smaller of a fixed cap (200k by default) and half the model window, or earlier when
 	// it sits idle with 100k+ before the prompt cache expires. One request per check, never while a turn runs; a failure
@@ -2064,8 +2235,24 @@ module.exports = plugin.defineWindow((ctx) => {
 		changed.Fire();
 	}
 
+	// Marks the agent files written with another profile (or older memory rules) as due. The mark is in the bot's record,
+	// so a reload, or another window, does not lose it.
+	function holdStalePrompts() {
+		const stamp = Model.promptStamp(profile());
+		for (const bot of Object.values(getBots())) {
+			const held = PromptSync.pending(promptPending, bot.id);
+			if (bot.owned !== true || bot.promptStamp === stamp) {
+				if (held != null && held.reasons.length === 1 && held.reasons[0] === "profile") {
+					promptPending = PromptSync.clear(promptPending, bot.id);
+				}
+			} else if (held == null) {
+				promptPending = { ...promptPending, [bot.id]: { pendingSince: Math.floor(Date.now() / 1000), reasons: ["profile"] } };
+			}
+		}
+	}
 	// Writes the agent files whose rewrite was held back, once it no longer costs a warm cache.
 	async function flushPrompts() {
+		holdStalePrompts();
 		for (const id of Object.keys(promptPending)) {
 			const bot = getBots()[id];
 			if (bot == null) {
@@ -2088,7 +2275,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				idleS = now - Math.max(since, externalActivity[id] ?? 0);
 			}
 			const due = PromptSync.due(promptPending, { botId: id, now, idleS, busy, compacted: foldedBots[id] === true });
-			if (due || !contextSettings().deferPrompt) {
+			if (due || bot.sessionId == null || !contextSettings().deferPrompt) {
 				// writeFiles clears the pending entry once the write lands; a failed write keeps it for the next check.
 				const err = await writeBot(id);
 				server.Invalidate("/api/agent");
@@ -2233,6 +2420,19 @@ module.exports = plugin.defineWindow((ctx) => {
 		});
 	} catch (e) {
 		// A host without the signal still refreshes on every tool call, dock sync and focus change.
+	}
+	// Tools starting and ending move a busy bot between thinking and working. Without these events it stays on thinking.
+	for (const type of Activity.EVENTS) {
+		try {
+			server.OnEvent(type, { allServers: true }).Connect((event) => {
+				const id = event != null && event.data != null ? event.data.sessionID : null;
+				if (id != null && Object.values(getBots()).some((bot) => bot.sessionId === id) && activity.note(event, clock())) {
+					tickLive();
+				}
+			});
+		} catch (e) {
+			// Same.
+		}
 	}
 	tickLive();
 	startClock();
@@ -2396,17 +2596,11 @@ module.exports = plugin.defineWindow((ctx) => {
 			return false;
 		}
 		const tpl = Model.buildTemplate(bot, docs, Array.isArray(bot.ownSkills) ? bot.ownSkills : []);
-		const [dest, pickErr] = await AgentFile.pickSaveFile(process, bot.id + ".bot.json", t("template.export"));
-		if (pickErr != null) {
-			fail(pickErr);
-			return false;
+		const [saved, saveErr] = await AgentFile.saveTextFile(process, bot.id + ".bot.json", t("template.export"), JSON.stringify(tpl, null, 2));
+		if (saveErr != null) {
+			fail(saveErr);
 		}
-		if (!dest) {
-			return false;
-		}
-		const writeErr = await AgentFile.writeTextFile(process, dest, JSON.stringify(tpl, null, 2));
-		if (writeErr != null) {
-			fail(writeErr);
+		if (!saved) {
 			return false;
 		}
 		toast.Show({ title: t("template.export"), description: t("template.exported", { name: bot.name }), variant: "success" });
@@ -2417,6 +2611,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		const [paths, pickErr] = await AgentFile.pickFiles(process, {
 			title: t("template.import"),
 			filter: "Rune Bot Template (*.bot.json;*.json)|*.bot.json;*.json|All files (*.*)|*.*",
+			extensions: ["json"],
 			multi: false,
 		});
 		if (pickErr != null) {
@@ -2486,8 +2681,39 @@ module.exports = plugin.defineWindow((ctx) => {
 		return created;
 	}
 
+	// Services the bots may use, through OpenCode's own MCP client and sign-in (connections-runner.js).
+	const connections = createConnections({
+		deps,
+		wait: (seconds) => task.wait(seconds),
+		spawn: (run) => task.spawn(run),
+		now: () => Date.now() / 1000,
+		getBots,
+		saveBot,
+		getPrefs,
+		setPref,
+		secrets: secretsService,
+		write: (document, plugin) => AgentFile.writeConnections(process, document, plugin),
+		isRemote: () => typeof AgentFile.isRemote === "function" && AgentFile.isRemote(),
+		openUrl: (url) => system.OpenExternal(url),
+		changed,
+		fail,
+		t,
+		disposed: () => disposed,
+	});
+	syncConnections = () => {
+		if (connections.enabled().length > 0) {
+			task.spawn(() => connections.sync());
+		}
+	};
+	// Brings the server half up to this version, and covers records changed while it could not be written.
+	task.spawn(async () => {
+		await remoteReady;
+		await connections.start();
+	});
+
 	const viewDeps = {
 		ctx,
+		connections,
 		server,
 		toast,
 		sessions,
@@ -2497,11 +2723,18 @@ module.exports = plugin.defineWindow((ctx) => {
 		getBots,
 		getPrefs,
 		setPref,
+		bloodpiChanged: (on) => {
+			if (bloodpi != null) {
+				bloodpi.changed(on);
+			}
+		},
 		selectedBot,
 		refreshAgents,
 		agentsVersion: () => agentsVersion,
 		startChat,
 		statusOf,
+		lastLine,
+		routedSession: () => routedSessionId(),
 		animVersion: () => anim.Version(),
 		dataVersion,
 		envVersion: () => envVersion,
@@ -2530,6 +2763,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		saveBot,
 		makeEditable,
 		addMemory,
+		resolvePending,
+		profile,
+		addProfile,
+		removeProfile,
+		shareMemory,
 		editMemory,
 		newConversation,
 		// Context section of the panel: read-only status in render, settings through the prefs store.
@@ -2615,6 +2853,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		getPrefs,
 		saveBot,
 		addMemory,
+		resolvePending,
+		profile,
+		addProfile,
+		removeProfile,
+		shareMemory,
 		editMemory,
 		createBot,
 		changed,
@@ -2783,7 +3026,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					enum: ["build", "plan"],
 					description: "Base prompt it inherits: Build or Plan (default build).",
 				},
-				avatar: { type: "string", description: "Optional avatar id. Open Bot Avatar: cat, ghost, rocket and the like. Flat Bloub: bloub:<shape>:<expression>, such as bloub:ghost:happy. Plush Bloub: plush:<body>:<face>, such as plush:nexo:own or plush:octopus:curious, where <body> is a character (nexo, vita, cloe, malu, yoshi, fred) or a shape and <face> is an expression or own (the character's own face). Shapes: circle, pebble, squircle, capsule, triangle, hexagon, cloud, droplet, square, diamond, pentagon, ghost, jellyfish, octopus. Expressions: neutral, attentive, surprised, excited, happy, laughing, angry, sad, scared, wary, confused, curious, proud, shy, unimpressed, sleepy." },
+				avatar: { type: "string", description: "Optional avatar id. Open Bot Avatar: cat, ghost, rocket and the like. Flat Bloub: bloub:<shape>:<expression>, such as bloub:ghost:happy. Plush Bloub: plush:<body>:<face>, such as plush:nexo:own or plush:octopus:curious, where <body> is a character (nexo, vita, cloe, malu, yoshi, fred) or a shape and <face> is an expression or own (the character's own face). Sticker and Matrix Bloub: sticker:<shape>:<expression> and matrix:<shape>:<expression>, such as sticker:ghost:happy. Shapes: circle, pebble, squircle, capsule, triangle, hexagon, cloud, droplet, square, diamond, pentagon, ghost, jellyfish, octopus, spark, flower. Expressions: neutral, attentive, surprised, excited, happy, laughing, angry, sad, scared, wary, confused, curious, proud, shy, unimpressed, sleepy." },
 			},
 			required: ["name"],
 			additionalProperties: false,
@@ -2859,6 +3102,13 @@ module.exports = plugin.defineWindow((ctx) => {
 		render: view.fleet,
 	});
 
+	ctx.AddDialog({
+		id: "connect",
+		title: t("connections.open"),
+		size: "large",
+		render: view.connectDialog,
+	});
+
 	ctx.AddSettingsPage({
 		id: "bots",
 		title: t("settings.title"),
@@ -2866,7 +3116,16 @@ module.exports = plugin.defineWindow((ctx) => {
 		icon: "brain",
 		entries: [
 			{ id: "bots", title: t("settings.bots") },
-			{ id: "gallery", title: t("settings.avatars") },
+			// view.js opens the tab of the entry being revealed (SETTINGS_TAB_OF).
+			{ id: "material", title: t("settings.material") },
+			{ id: "layout", title: t("settings.layout"), keywords: "sidebar names preview barra lateral diseño nombres" },
+			{ id: "size", title: t("settings.size") },
+			{ id: "follow", title: t("settings.follow") },
+			{ id: "composerBot", title: t("settings.composerBot") },
+			...(Call != null ? [{ id: "callOpenMode", title: t("call.openMode"), keywords: "voice keys phone voz claves llamadas" }] : []),
+			{ id: "root", title: t("workspace.title") },
+			{ id: "remote", title: t("settings.remote.title"), keywords: "vps token ssh tailscale" },
+			...(getPrefs().bloodpi !== undefined ? [{ id: "bloodpi", title: t("bloodpi.send"), keywords: "bloodpi blood pi send enviar raspberry agents agentes" }] : []),
 		],
 		render: view.settings,
 	});
@@ -3024,35 +3283,9 @@ module.exports = plugin.defineWindow((ctx) => {
 		// chips...), so the summary turn never depends on a `rune-ui` skill being installed. With the skill
 		// missing, a bot once went hunting for it across disk and hung the run mid-summary (2026-12-09);
 		// the no-tools instruction in the note is the guard. Keep the template in sync with the host skill.
-		const uiNote = [
-			"",
-			"",
-			"Antes de la transcripcion, incluye exactamente un bloque ```ui con el resumen visual de la llamada (outline nativo de Rune). Escribelo directamente con esta plantilla: NO cargues skills, NO uses herramientas ni leas archivos para buscar la sintaxis de ui; ya la tienes aqui. Rellena solo los textos <entre comillas angulares> y los datos kv; un item por punto acordado o pendiente; maximo 30 lineas; hijos indentados con 2 espacios; no inventes colores ni tamanos, el tono va solo entre llaves {done|proposal|risk|working}.",
-			"```ui",
-			"box Llamada de voz",
-			"  item {done} <punto acordado o hecho>",
-			"  item {proposal} <pendiente, si hay>",
-			"  kv Duracion: <duracion>",
-			"  kv Proveedor: <proveedor>",
-			"  chips voz, resumen",
-			"```",
-			"Despues, el resumen en prosa (2-3 puntos) y la transcripcion literal en cita.",
-		].join("\n");
 		// With the BetterUI plugin running (it provides the "betterui" contract), the summary is a BetterUI card
-		// instead: a hidden <!--betterui --> comment the chat doesn't show, drawn as a native card under the reply,
-		// with suggestion chips to carry on. Rune UI keeps its ```ui fences either way, so both live side by side.
-		const betterNote = [
-			"",
-			"",
-			"Antes de la transcripcion, incluye exactamente un comentario oculto <!--betterui ... --> con el resumen visual de la llamada (BetterUI). Escribelo directamente con esta plantilla: NO cargues skills, NO uses herramientas ni leas archivos para buscar la sintaxis; ya la tienes aqui. Rellena solo los textos <entre comillas angulares>; un Event por punto acordado o hecho (tono \"success\") o pendiente (tono \"warning\"); 2 o 3 sugerencias cortas para seguir la conversacion; nunca uses comillas dobles dentro de un texto; cada linea es `nombre = ...`; nada de Markdown dentro del comentario.",
-			"<!--betterui",
-			`root = Card("Llamada de voz", "${dur} · ${entry.provider || "voice"}", "chat", [points, facts, next])`,
-			"points = Timeline([Event(\"<punto acordado o hecho>\", \"\", \"<detalle breve>\", \"success\"), Event(\"<pendiente, si hay>\", \"\", \"\", \"warning\")])",
-			`facts = KeyValue([["Duracion", "${dur}"], ["Proveedor", "${entry.provider || "voice"}"], ["Tema", "<tema en 2-4 palabras>"]])`,
-			"next = Suggestions([\"<siguiente pregunta util>\", \"<otra>\"])",
-			"-->",
-			"Despues, la transcripcion literal en cita. No repitas el resumen en prosa: la tarjeta ya lo muestra.",
-		].join("\n");
+		// instead: a hidden <!--betterui --> comment the chat doesn't show, drawn as a native card under the reply.
+		// Both templates and the prompts are in the locale files (call.summary.*).
 		let better = false;
 		try {
 			const contracts = ctx.GetService("Contracts");
@@ -3060,24 +3293,25 @@ module.exports = plugin.defineWindow((ctx) => {
 		} catch (e) {
 			better = false;
 		}
-		const note = better ? betterNote : uiNote;
+		const provider = entry.provider || "voice";
+		const note = "\n\n" + t(better ? "call.summary.betterNote" : "call.summary.uiNote", { dur, provider });
 		const lines = Array.isArray(entry.transcript) ? entry.transcript : [];
 		const file = typeof entry.transcriptFile === "string" && entry.transcriptFile !== "" ? entry.transcriptFile : "";
 		const card = typeof entry.cardFile === "string" && entry.cardFile !== "" ? entry.cardFile : "";
 		let prompt;
 		if (file !== "" && card !== "") {
 			// One line: the chat shows this text as is, so the instructions and template live in the card file.
-			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Lee "${file}" y "${card}", y responde siguiendo la sección «${better ? "BetterUI" : "Rune UI"}».`;
+			prompt = t("call.summary.promptFiles", { dur, provider, file, card, section: better ? "BetterUI" : "Rune UI" });
 		} else if (file !== "") {
 			// Compact 1-line prompt: the verbatim transcript lives in the bot's own calls/ folder (next to MEMORY.md).
-			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Lee "${file}" y responde con ${better ? "la tarjeta" : "un resumen breve (2-3 puntos)"} seguido de la transcripción literal en un bloque de cita Markdown.` + note;
+			prompt = t(better ? "call.summary.promptFileCard" : "call.summary.promptFileBrief", { dur, provider, file }) + note;
 		} else if (lines.length > 0) {
 			const formatted = lines
 				.map((item) => `- **${item.who === "you" ? "You" : (bot.name || entry.botName || "Bot")}**: ${String(item.text || "").replace(/\s+/g, " ").trim()}`)
 				.join("\n");
-			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). ${better ? "Resume la llamada en la tarjeta" : "Resume en 2-3 puntos"} y muestra la transcripción:\n\n${formatted}` + note;
+			prompt = t(better ? "call.summary.promptTranscriptCard" : "call.summary.promptTranscriptBrief", { dur, provider }) + "\n\n" + formatted + note;
 		} else {
-			prompt = `📞 Llamada de voz terminada (${dur} · ${entry.provider || "voice"}).`;
+			prompt = t("call.summary.promptDone", { dur, provider });
 		}
 		const err = await Chat.send(deps, fresh.sessionId, prompt);
 		if (err != null) {
@@ -3130,7 +3364,8 @@ module.exports = plugin.defineWindow((ctx) => {
 				focusSession: (id) => openTab(id) || openSession(id),
 				routedSessionId,
 				// No per-window bridge token on purpose: the ElevenLabs and Fish webhooks are registered with the one in
-				// call/.env, so the server must keep using that one (it loads .env itself).
+				// the plugin data folder's .env (standalone: call/.env), so the server must keep using that one (it loads
+				// .env itself).
 			});
 		} catch (e) {
 			call = null;
