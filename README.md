@@ -1,6 +1,6 @@
 # OpenCode Rune 插件
 
-给 [OpenCode Rune](https://github.com/anomalyco/opencode)（桌面版）写的七个插件。
+给 [OpenCode Rune](https://github.com/anomalyco/opencode)（桌面版）写的八个插件。
 
 | 插件 | 作用 | 来源 |
 | --- | --- | --- |
@@ -11,12 +11,13 @@
 | **rune-new-session** | 加一个「新建会话到…」命令和快捷键，从所有服务器（含 WSL）的项目列表选目录开新会话，也能添加新项目或克隆 git 仓库 | 自研 |
 | **rune-bots** | 持久化 bot：连续聊天、头像、定时任务和记忆 | [anak1n-twelf/rune-bots](https://github.com/anak1n-twelf/rune-bots) |
 | **rune-betterui** | 给回复画原生交互卡片（图表、表格、表单、选择等），可选画板、表情回应和梗图 | [anak1n-twelf/rune-betterui](https://github.com/anak1n-twelf/rune-betterui) |
+| **rune-sidechat** | 在右侧栏开第二个聊天，可看任意项目；也能从当前会话派生侧边聊天 | [anak1n-twelf/rune-sidechat](https://github.com/anak1n-twelf/rune-sidechat) |
 
-rune-go-usage、rune-taskgraph、rune-bots、rune-betterui 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
+rune-go-usage、rune-taskgraph、rune-bots、rune-betterui、rune-sidechat 来自社区开源插件（原作者与许可证见各自目录），已统一升级到 contract 1.22、补上中文语言包。
 
 ## 社区插件同步
 
-四个社区插件抄进来时的上游基准如下，后续同步上游更新时对照这里；旧克隆仓库（带 .git）在 `%APPDATA%\rune-opencode.stable\plugins-upstream-backup`，可以直接 `git pull` 或和这里做 diff。
+五个社区插件抄进来时的上游基准如下，后续同步上游更新时对照这里；旧克隆仓库（带 .git）在 `%APPDATA%\rune-opencode.stable\plugins-upstream-backup`，可以直接 `git pull` 或和这里做 diff。
 
 | 本仓库目录 | 上游仓库 | 基准提交 |
 | --- | --- | --- |
@@ -24,8 +25,9 @@ rune-go-usage、rune-taskgraph、rune-bots、rune-betterui 来自社区开源插
 | rune-taskgraph | https://github.com/anak1n-twelf/rune-taskgraph | `e702394`（0.7.1） |
 | rune-bots | https://github.com/anak1n-twelf/rune-bots | `af00802`（0.18.0） |
 | rune-betterui | https://github.com/anak1n-twelf/rune-betterui | `752924a`（0.13.1） |
+| rune-sidechat | https://github.com/anak1n-twelf/rune-sidechat | `d24a35b`（0.5.2） |
 
-本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放；rune-bots 增加中英文提示词模板选择、隐藏 bot 会话与工作区 Agent 下拉、修复 EdgeDock 开关/启动提示，并应用 `bots-0.12.0-local-fixes` 本地补丁；rune-betterui 精简掉 docs/test 并补中文语言包。
+本地改动（相对上游）：补 `locales/zh.json` 和 `locales/zht.json`、精简掉 docs/test；rune-go-usage 保留本会话统计面板与本地配置；rune-taskgraph 保留启动自动重试、去掉重复快捷键、Ctrl+滚轮交给宿主缩放；rune-bots 增加中英文提示词模板选择、隐藏 bot 会话与工作区 Agent 下拉、修复 EdgeDock 开关/启动提示，并应用 `bots-0.12.0-local-fixes` 本地补丁；rune-betterui 精简掉 docs/test 并补中文语言包；rune-sidechat 精简掉 docs/dev 并补中文语言包。
 
 ## rune-omo
 
@@ -81,6 +83,10 @@ rune-go-usage、rune-taskgraph、rune-bots、rune-betterui 来自社区开源插
 ## rune-betterui
 
 在回复下面用原生卡片显示图表、表格、时间线、表单和选择项，用户的选择会作为下一条消息发回模型；设置页「BetterUI」可开关画板、表情回应和梗图，并可保存卡片、导入程序。
+
+## rune-sidechat
+
+在窗口右侧开第二个聊天列，可切换任意项目和会话，宽度与会话会记住；也能从当前会话的菜单或命令派生侧边聊天（fork），在不打扰主会话的情况下提问。
 
 ## 安装
 
