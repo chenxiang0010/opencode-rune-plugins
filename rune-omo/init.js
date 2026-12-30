@@ -7,13 +7,11 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const { probeWsl, probeWindows } = require("./envs");
-const { applyAgentModel, applyAgentModels, readConfig, writeConfig, reloadConfig, psQuote, resolveProjectPaths, ensureProjectConfigLinks, envPath } = require("./config");
+const { applyAgentModels, readConfig, writeConfig, reloadConfig } = require("./config");
 const { removePluginEntries } = require("./jsonc");
 const omo = require("./omo");
 
 const PAGE_ID = "agent-models";
-// 右侧标签里的设置面板 id（跟设置页共用同一套页面）
-const PANEL_ID = "settings";
 const PLUGIN_ID = "rune-omo";
 // 刚启动的服务器（尤其 WSL）读 /api/agent 和 /api/model 可能先返回 200 空列表，
 // 过一会儿才有数据。拿到空列表时按这些间隔（秒）自动重读，避免把空结果当成最终状态。
@@ -84,13 +82,6 @@ module.exports = plugin.defineWindow(function (ctx) {
   const layout = ctx.GetService("Layout");
   const dialog = ctx.GetService("Dialog");
   const i18n = ctx.GetService("I18n");
-  const sessions = ctx.GetService("Sessions");
-  const tabs = ctx.GetService("Tabs");
-  const workspace = ctx.GetService("Workspace");
-  const store = ctx.GetService("Store");
-
-  // 每台服务器上次选的项目目录，存宿主库里，重启后还在
-  const projectDirsValue = store.Value("projectDirs", {});
 
   // 取当前界面语言的文案。key 缺失时 I18n.T 会回退到 locales/en.json，再不行返回 key 本身
   function t(key, args) {
@@ -114,14 +105,15 @@ module.exports = plugin.defineWindow(function (ctx) {
     });
   }
 
+  // 让出一小段给宿主调度器，重置 Psychoscript 250ms 同步执行看门狗
+  function yieldSlice() {
+    return task.wait(0.001);
+  }
+
   // 状态：render 读，动作改
   const state = {
     envs: [],        // [{key,label,kind,distro,configPath,writable,serverKey}]
     current: "",     // 当前环境 key
-    scope: "global", // 当前视图的作用域：设置页固定 global，右侧面板固定 project
-    projectDir: "",  // 当前项目作用域对应的项目目录
-    projects: [],    // 当前服务器上已知的项目目录
-    panelDir: "",    // 右侧面板跟随的会话项目目录
     agents: [],      // [{id,name,description,mode,hidden,model}]
     models: [],      // [{providerID,modelID,name,variants:[]}]
     loading: true,
@@ -143,7 +135,6 @@ module.exports = plugin.defineWindow(function (ctx) {
     },
   };
 
-
   const signal = ctx.CreateSignal();
   function touch() { signal.Fire(); }
 
@@ -156,188 +147,6 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 当前选中的服务器环境
   function currentEnv() {
     return state.envs.find(function (e) { return e.key === state.current; }) || null;
-  }
-
-  // ---------- 作用域（全局 / 项目） ----------
-
-  // 每台服务器上次选的项目目录（存在宿主库里，切服务器各自记住）
-  function storedProjectDir(envKey) {
-    const map = projectDirsValue.Get();
-    if (!map || typeof map !== "object" || Array.isArray(map)) return "";
-    return String(map[envKey] || "");
-  }
-
-  // 记住某台服务器当前选的项目目录
-  function rememberProjectDir(envKey, dir) {
-    if (!envKey) return;
-    const map = projectDirsValue.Get();
-    const next = map && typeof map === "object" && !Array.isArray(map) ? Object.assign({}, map) : {};
-    if (dir) next[envKey] = dir;
-    else delete next[envKey];
-    projectDirsValue.Set(next);
-  }
-
-  // 作用域指纹：缓存和过期判断都要带上它
-  function scopeKey() {
-    return state.scope === "project" ? "project|" + state.projectDir : "global";
-  }
-
-  // 某台服务器在当前作用域下的缓存 key
-  function cacheKeyOf(envKey) {
-    return envKey + "|" + scopeKey();
-  }
-
-  // 项目级时请求服务端要带的目录（WSL 里要转成 Linux 路径）
-  function requestDirectory(env) {
-    if (!env || state.scope !== "project" || !state.projectDir) return "";
-    return envPath(env, state.projectDir);
-  }
-
-  // 这台服务器上已知的项目目录：当前路由、会话列表、打开的标签页，再加上上次选的
-  function knownProjects(env) {
-    const out = [];
-    function add(dir) {
-      const d = String(dir || "");
-      if (d && out.indexOf(d) < 0) out.push(d);
-    }
-    if (!env) return out;
-    try {
-      const route = app.Route ? app.Route() : null;
-      if (route && route.directory && (!route.server || route.server === env.serverKey)) add(route.directory);
-    } catch (e) {}
-    try {
-      const list = sessions.List ? sessions.List({ server: env.serverKey }) : [];
-      for (const s of list || []) if (s && s.directory) add(s.directory);
-    } catch (e) {}
-    try {
-      const list = tabs.List ? tabs.List() : [];
-      for (const tb of list || []) if (tb && tb.directory && (!tb.server || tb.server === env.serverKey)) add(tb.directory);
-    } catch (e) {}
-    add(storedProjectDir(env.key));
-    add(state.projectDir);
-    out.sort(function (a, b) { return a.localeCompare(b); });
-    return out;
-  }
-
-  // 切到项目作用域但还没选项目时自动挑一个：当前路由 > 已知项目列表第一个
-  function ensureProjectDir(env) {
-    if (state.projectDir || !env) return;
-    let routeDir = "";
-    try {
-      const route = app.Route ? app.Route() : null;
-      if (route && route.directory && (!route.server || route.server === env.serverKey)) routeDir = route.directory;
-    } catch (e) {}
-    const list = knownProjects(env);
-    const picked = routeDir || list[0] || "";
-    if (!picked) return;
-    state.projectDir = picked;
-    rememberProjectDir(env.key, picked);
-  }
-
-  // 项目路径解析结果缓存：同一项目不用每次都跑 PowerShell
-  const projectPathCache = {};
-
-  // 当前作用域下实际要读写的环境：项目级时把 configPath / optionsPath 换到项目目录
-  async function scopedEnvFor(env) {
-    if (!env) return env;
-    if (state.scope !== "project" || !state.projectDir) return env;
-    const key = env.key + "|" + state.projectDir;
-    let paths = projectPathCache[key];
-    if (!paths) {
-      paths = await resolveProjectPaths(run, env, state.projectDir);
-      projectPathCache[key] = paths;
-    }
-    // 项目级配置也放到全局目录，读写前先确保 .opencode 下的文件已经是指向全局的链接
-    await ensureProjectConfigLinks(run, env, state.projectDir, [paths.configRel, paths.optionsRel]);
-    return Object.assign({}, env, {
-      configPath: paths.configPath,
-      optionsPath: paths.optionsPath,
-      projectDir: state.projectDir,
-      scope: "project",
-    });
-  }
-
-  // 视图想要的作用域；render 里只登记，转到微任务再切换，避免渲染过程中触发重绘
-  let scopeWanted = null;
-  let scopeScheduled = false;
-
-  // 请求把当前视图切到指定作用域（设置页 global，面板 project）
-  function requestScope(scope, projectDir) {
-    const nextScope = scope === "project" ? "project" : "global";
-    const dir = nextScope === "project" ? String(projectDir || "") : "";
-    if (state.scope === nextScope && state.projectDir === dir) {
-      scopeWanted = null;
-      return;
-    }
-    scopeWanted = { scope: nextScope, dir: dir };
-    if (scopeScheduled) return;
-    scopeScheduled = true;
-    task.defer(function () {
-      scopeScheduled = false;
-      const wanted = scopeWanted;
-      scopeWanted = null;
-      if (wanted) applyScope(wanted.scope, wanted.dir);
-    });
-  }
-
-  // 真正切换作用域并重新读取当前服务器
-  function applyScope(scope, projectDir) {
-    if (state.scope === scope && state.projectDir === projectDir) return;
-    state.scope = scope;
-    state.projectDir = projectDir;
-    if (scope === "project") {
-      if (!state.projectDir) ensureProjectDir(currentEnv());
-      if (state.projectDir) rememberProjectDir(state.current, state.projectDir);
-    }
-    state.projects = knownProjects(currentEnv());
-    touch();
-    if (state.current) loadEnv(state.current);
-  }
-
-  // 面板打开/选中时，服务器和项目跟着所在会话走，默认看这个项目的设置
-  function focusPanel(props) {
-    if (!props) return;
-    state.panelDir = String(props.directory || "");
-    let changed = false;
-    let serverKey = "";
-    try {
-      const sess = props.sessionId && sessions.Get ? sessions.Get(props.sessionId) : null;
-      if (sess && sess.serverId) serverKey = sess.serverId;
-    } catch (e) {}
-    if (serverKey && serverKey !== state.current && state.envs.some(function (e) { return e.key === serverKey; })) {
-      state.current = serverKey;
-      state.projectDir = storedProjectDir(serverKey);
-      state.projects = knownProjects(currentEnv());
-      changed = true;
-    }
-    if (props.directory) {
-      if (state.scope !== "project") {
-        // 面板固定看当前会话的项目，不改设置页记住的作用域
-        state.scope = "project";
-        changed = true;
-      }
-      if (state.projectDir !== props.directory) {
-        state.projectDir = props.directory;
-        rememberProjectDir(state.current, props.directory);
-        changed = true;
-      }
-      state.projects = knownProjects(currentEnv());
-    }
-    if (changed) {
-      touch();
-      loadEnv(state.current);
-    }
-  }
-
-  // 右侧标签的面板渲染：铺满整栏，固定显示当前会话项目的项目级设置
-  function panelPage(view) {
-    const dir = state.panelDir || storedProjectDir(state.current) || state.projectDir;
-    requestScope("project", dir);
-    return ui.col({ key: "omo-panel", w: "full", h: "full" }, [
-      ui.col({ key: "omo-panel-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [
-        ui.col({ key: "omo-panel-body", w: "full", pad: 12 }, [page(view)]),
-      ]),
-    ]);
   }
 
   // 把选项文件内容整理成固定形状，缺省值都算开启
@@ -454,24 +263,17 @@ module.exports = plugin.defineWindow(function (ctx) {
 
   // ---------- 从服务器读 agent 和模型 ----------
 
-  // 请求选项：全局作用域不带 directory，项目级时带上项目目录让服务端按 location 解析
-  function requestOptions(serverKey, directory) {
-    const o = { server: serverKey };
-    if (directory) o.directory = directory;
-    return o;
-  }
-
   // 从 /api/agent 拿 agent 列表（带各自当前的 model）
-  async function fetchAgents(serverKey, directory) {
-    const res = await server.RequestAsync("GET", "/api/agent", undefined, requestOptions(serverKey, directory));
+  async function fetchAgents(serverKey) {
+    const res = await server.RequestAsync("GET", "/api/agent", undefined, { server: serverKey });
     if (!res.ok) return { ok: false, error: res.error || t("err.fetchAgentsHttp", { status: res.status }) };
     const list = Array.isArray(res.json) ? res.json : (res.json && res.json.data) || [];
     return { ok: true, agents: list };
   }
 
   // 从 /api/model 拿模型，按提供商分组
-  async function fetchModels(serverKey, directory) {
-    const res = await server.RequestAsync("GET", "/api/model", undefined, requestOptions(serverKey, directory));
+  async function fetchModels(serverKey) {
+    const res = await server.RequestAsync("GET", "/api/model", undefined, { server: serverKey });
     if (!res.ok) return { ok: false, error: res.error || t("err.fetchModelsHttp", { status: res.status }) };
     const list = Array.isArray(res.json) ? res.json : (res.json && res.json.data) || [];
     const out = [];
@@ -495,8 +297,8 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 从 /api/config 里读出配置声明的 provider id。
   // 服务刚启动或 reload 后 /api/model 可能先只返回内置的 opencode 模型，配置里的 provider 还没加载完，
   // 这时不能把只有一部分的模型列表当成最终结果。
-  async function fetchConfiguredProviderIds(serverKey, directory) {
-    const res = await server.RequestAsync("GET", "/api/config", undefined, requestOptions(serverKey, directory));
+  async function fetchConfiguredProviderIds(serverKey) {
+    const res = await server.RequestAsync("GET", "/api/config", undefined, { server: serverKey });
     if (!res.ok) return [];
     const list = Array.isArray(res.json) ? res.json : (res.json && res.json.data) || [];
     const ids = [];
@@ -526,12 +328,12 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 同时读 agent 和模型列表；任一列表为空（服务端刚启动）或模型列表缺少配置里的 provider
   // （reload 后 provider 还没加载完）就按间隔重读。
   // stale() 为 true（切了服务器或又发起了新读取）时立刻停下，避免旧请求拖慢或覆盖新服务器。
-  async function fetchServerLists(serverKey, stale, directory) {
+  async function fetchServerLists(serverKey, stale) {
     async function readBoth() {
       const [agentsRes, modelsRes, providerIds] = await Promise.all([
-        fetchAgents(serverKey, directory),
-        fetchModels(serverKey, directory),
-        fetchConfiguredProviderIds(serverKey, directory),
+        fetchAgents(serverKey),
+        fetchModels(serverKey),
+        fetchConfiguredProviderIds(serverKey),
       ]);
       return { agentsRes, modelsRes, providerIds };
     }
@@ -549,49 +351,45 @@ module.exports = plugin.defineWindow(function (ctx) {
     return { agentsRes: result.agentsRes, modelsRes: result.modelsRes, partial: hasMissingModelProvider(result.modelsRes, result.providerIds) };
   }
 
-  // 把一条 agents.<id> 配置整理成 { model, disabled }；没写的字段保持 undefined，合并时继承低优先级的
-  function normalizeAgentConfigEntry(entry) {
-    if (entry && typeof entry === "object") {
-      return {
-        model: "model" in entry ? entry.model : undefined,
-        disabled: "disabled" in entry || "disable" in entry ? (entry.disabled === true || entry.disable === true) : undefined,
-      };
-    }
-    return { model: entry, disabled: undefined };
-  }
-
   // 从 /api/config 拿「服务端解析好的配置」。
   // 它比我们自己读文件可靠：不需要 CLI 路径、不需要文件系统权限。
   // 注意 /api/config 返回的是顶层数组，不是 { data: [...] }。
-  // 文档按优先级从低到高返回（全局 → 项目根 → .opencode），逐份合并，后者覆盖前者。
   // 每个 agent 的值是 { model: {providerID, model, variant} }，多包了一层 model。
-  // 返回 { agents: { [id]: { model, disabled } } }，拿不到就 null；
-  async function fetchConfig(serverKey, directory) {
-    const res = await server.RequestAsync("GET", "/api/config", undefined, requestOptions(serverKey, directory));
+  // 返回 { [id]: model 值 }，拿不到就 null。
+  async function fetchConfig(serverKey) {
+    const res = await server.RequestAsync("GET", "/api/config", undefined, { server: serverKey });
     if (!res.ok) return null;
     const list = Array.isArray(res.json) ? res.json : (res.json && res.json.data) || [];
 
-    const out = {};
-    let any = false;
+    // 可能有多个 document（全局、项目级），取 agents 最多的那个
+    let best = null;
+    let bestCount = -1;
     for (const doc of list) {
       if (!doc || doc.type !== "document") continue;
       const info = doc.info || {};
-      const agents = Object.assign(
-        {},
-        info.agent && typeof info.agent === "object" ? info.agent : {},
-        info.agents && typeof info.agents === "object" ? info.agents : {}
-      );
-      for (const id of Object.keys(agents)) {
-        const next = normalizeAgentConfigEntry(agents[id]);
-        const prev = out[id] || {};
-        out[id] = {
-          model: next.model !== undefined ? next.model : prev.model,
-          disabled: next.disabled !== undefined ? next.disabled : prev.disabled,
-        };
-        any = true;
+      const agents = info.agents && typeof info.agents === "object" ? info.agents : {};
+      const count = Object.keys(agents).length;
+      if (count > bestCount) {
+        bestCount = count;
+        best = agents;
       }
     }
-    return any ? { agents: out } : null;
+    if (!best) return null;
+
+    // 把 { model, disabled } 拆出来。有的写法直接给字符串，那就原样用
+    const out = {};
+    for (const id of Object.keys(best)) {
+      const entry = best[id];
+      if (entry && typeof entry === "object") {
+        out[id] = {
+          model: "model" in entry ? entry.model : entry,
+          disabled: entry.disabled === true || entry.disable === true,
+        };
+      } else {
+        out[id] = { model: entry, disabled: false };
+      }
+    }
+    return out;
   }
 
   // ---------- 环境（服务器） ----------
@@ -692,11 +490,6 @@ module.exports = plugin.defineWindow(function (ctx) {
       ? state.current
       : (has(active) ? active : (envs[0] ? envs[0].key : ""));
 
-    // 当前服务器上次选的项目目录；项目作用域还没选时自动挑一个
-    state.projectDir = storedProjectDir(state.current);
-    state.projects = knownProjects(currentEnv());
-    if (state.scope === "project") ensureProjectDir(currentEnv());
-
     state.busy = false;
     touch();
 
@@ -708,6 +501,8 @@ module.exports = plugin.defineWindow(function (ctx) {
     // 重新扫描时环境可能变了，清掉缓存并强制重读当前服务器
     clearEnvCache();
     await loadEnv(state.current, { force: true });
+    // 扫描/加载期间服务器列表可能又变了（如启动时 WSL 晚一步上线），结束后补一次重扫
+    if (envSignature() !== lastSignature) scheduleRescan();
   }
 
   // ---------- 读某个环境 ----------
@@ -718,22 +513,14 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 每次 loadEnv 的序号，晚返回的旧请求看到序号变了就直接丢弃，避免覆盖新服务器
   let loadSeq = 0;
 
-  // 读某台服务器上的 omo 安装状态和 options.json（只返回结果，不改 state）。
-  // 项目级时把全局 options.json 和项目选项合并，项目覆盖全局。
-  async function fetchOmoState(env, scoped) {
+  // 读某台服务器上的 omo 安装状态和 options.json（只返回结果，不改 state）
+  async function fetchOmoState(env) {
     const out = { installed: false, options: normalizeOmoOptions(null) };
     if (env && env.writable) {
       out.installed = await omo.checkInstalled(run, env);
       if (out.installed) {
-        const use = scoped || env;
-        if (use !== env) {
-          const g = await omo.readOptions(run, env);
-          const p = await omo.readOptions(run, use);
-          out.options = normalizeOmoOptions(Object.assign({}, g.ok ? g.options : null, p.ok ? p.options : null));
-        } else {
-          const r = await omo.readOptions(run, use);
-          if (r.ok) out.options = normalizeOmoOptions(r.options);
-        }
+        const r = await omo.readOptions(run, env);
+        if (r.ok) out.options = normalizeOmoOptions(r.options);
       }
     }
     return out;
@@ -783,13 +570,11 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 清掉所有服务器的缓存（重新扫描、安装、卸载、重载、保存后用）
   function clearEnvCache() {
     for (const k of Object.keys(envCache)) delete envCache[k];
-    for (const k of Object.keys(projectPathCache)) delete projectPathCache[k];
   }
 
-  // 清掉某台服务器的缓存（全局和项目作用域的都要清）
+  // 清掉某台服务器的缓存
   function invalidateEnvCache(envKey) {
-    for (const k of Object.keys(envCache)) if (k.indexOf(envKey + "|") === 0) delete envCache[k];
-    for (const k of Object.keys(projectPathCache)) if (k.indexOf(envKey + "|") === 0) delete projectPathCache[k];
+    delete envCache[envKey];
   }
 
   // 读取某台服务器的 agent / 模型 / 配置；opts.force = true 时跳过缓存强制重读
@@ -797,36 +582,15 @@ module.exports = plugin.defineWindow(function (ctx) {
     const env = state.envs.find(function (e) { return e.key === envKey; });
     if (!env) return;
 
-    // 项目作用域但还没选项目：清空列表，提示先选项目
-    if (state.scope === "project" && !state.projectDir) {
-      state.loading = false;
-      state.busy = false;
-      state.agents = [];
-      state.models = [];
-      state.picks = {};
-      state.original = {};
-      state.disabled = {};
-      state.originalDisabled = {};
-      state.configHasEntry = {};
-      state.dirty = false;
-      state.omo.installed = false;
-      state.omo.options = normalizeOmoOptions(null);
-      state.omo.original = omoOptionsKey(state.omo.options);
-      state.omo.dirty = false;
-      setMessage(t("scope.needProject"), true);
-      return;
-    }
-
-    const cacheKey = cacheKeyOf(envKey);
     const seq = ++loadSeq;
     const force = !!(opts && opts.force);
-    // 这次读取是否已经过期（切到了别的服务器、作用域/项目变了，或又发起了新的读取）
-    function stale() { return seq !== loadSeq || state.current !== envKey || cacheKeyOf(envKey) !== cacheKey; }
+    // 这次读取是否已经过期（切到了别的服务器，或又发起了新的读取）
+    function stale() { return seq !== loadSeq || state.current !== envKey; }
 
-    // 同一台服务器同一作用域已经读过就直接用缓存，不再打接口和 PowerShell；
+    // 同一台服务器已经读过就直接用缓存，不再打接口和 PowerShell；
     // 模型列表为空的缓存是服务端没准备好时留下的，不复用，重新读
-    if (!force && envCache[cacheKey] && envCache[cacheKey].models.length > 0) {
-      applySnapshot(envCache[cacheKey]);
+    if (!force && envCache[envKey] && envCache[envKey].models.length > 0) {
+      applySnapshot(envCache[envKey]);
       return;
     }
 
@@ -845,13 +609,8 @@ module.exports = plugin.defineWindow(function (ctx) {
     state.omo.dirty = false;
     setMessage(t("msg.loading"));
 
-    // 项目级时算出项目里的配置文件 / OMO 选项文件位置，请求也带上项目目录
-    const scoped = await scopedEnvFor(env);
-    if (stale()) return;
-    const directory = requestDirectory(env);
-
     // agent 和模型都从这台服务器的 API 拿；服务端刚启动时先返回空列表，会自动重读几次
-    const { agentsRes, modelsRes, partial } = await fetchServerLists(env.serverKey, stale, directory);
+    const { agentsRes, modelsRes, partial } = await fetchServerLists(env.serverKey, stale);
     if (stale()) return;
 
     if (!agentsRes.ok) {
@@ -867,7 +626,7 @@ module.exports = plugin.defineWindow(function (ctx) {
       return;
     }
 
-    const omoState = await fetchOmoState(env, scoped);
+    const omoState = await fetchOmoState(env);
     if (stale()) return;
     state.omo.installed = omoState.installed;
     state.omo.options = omoState.options;
@@ -882,14 +641,12 @@ module.exports = plugin.defineWindow(function (ctx) {
     let fromConfig = null;
     let fromFile = {};
 
-    const cfg = await fetchConfig(env.serverKey, directory);
+    const cfg = await fetchConfig(env.serverKey);
     if (stale()) return;
-    if (cfg) {
-      fromConfig = cfg.agents;
-    }
+    if (cfg) fromConfig = cfg;
 
-    if (!fromConfig && env.writable && scoped.configPath) {
-      const read = await readConfig(run, scoped);
+    if (!fromConfig && env.writable && env.configPath) {
+      const read = await readConfig(run, env);
       if (stale()) return;
       if (read.ok) fromFile = readModels(read.text);
     }
@@ -1001,10 +758,9 @@ module.exports = plugin.defineWindow(function (ctx) {
     state.loading = false;
     state.omo.busy = false;
     state.dirty = false;
-    // 模型或 agent 列表仍是空的（服务端还没准备好）就先不缓存，下次切回会重新读
-    // 模型列表还缺 provider（重试完仍没加载完）时先不缓存，下次切回来重新读
+    // 模型或 agent 列表仍是空的、或模型列表还缺 provider 时先不缓存，下次切回会重新读
     if (modelsRes.models.length > 0 && agents.length > 0 && !partial) {
-      envCache[cacheKey] = snapshotEnv();
+      envCache[envKey] = snapshotEnv();
     }
     setMessage(t("msg.loaded", { agents: agents.length, models: modelsRes.models.length }));
   }
@@ -1083,9 +839,6 @@ module.exports = plugin.defineWindow(function (ctx) {
   function pickEnv(key) {
     if (state.current === key) return;
     state.current = key;
-    state.projectDir = storedProjectDir(key);
-    state.projects = knownProjects(currentEnv());
-    if (state.scope === "project") ensureProjectDir(currentEnv());
     touch();
     loadEnv(key);
   }
@@ -1256,19 +1009,14 @@ module.exports = plugin.defineWindow(function (ctx) {
       setMessage(t("msg.readOnlyServer"), true);
       return;
     }
-    if (state.scope === "project" && !state.projectDir) {
-      setMessage(t("scope.needProject"), true);
-      return;
-    }
 
     state.busy = true;
     setMessage(t("msg.saving"));
 
-    // 项目级时把读写目标换成项目里的配置文件 / 项目选项文件
-    const scoped = await scopedEnvFor(env);
-
     let changed = 0;
     const failures = [];
+    const edits = [];
+    const pending = [];
     for (const a of state.agents) {
       const want = modelKey(state.picks[a.id]);
       const modelChanged = want !== state.original[a.id];
@@ -1283,23 +1031,32 @@ module.exports = plugin.defineWindow(function (ctx) {
       }
       const disabledChanged = wantDisabled !== !!state.originalDisabled[a.id];
       if (!modelChanged && !disabledChanged) continue;
+      edits.push({ id: a.id, model: value || INHERIT, disabled: wantDisabled });
+      pending.push({ id: a.id, want: want, wantDisabled: wantDisabled });
+    }
 
-      const r = await applyAgentModel(run, scoped, a.id, value || INHERIT, wantDisabled);
+    // 所有变更合并成一次读、一次写，避免逐个 agent 反复起子进程读写格式化
+    if (edits.length > 0) {
+      const r = await applyAgentModels(run, env, edits, yieldSlice);
       if (r.ok) {
-        if (!r.unchanged) changed++;
-        state.original[a.id] = want;
-        state.disabled[a.id] = wantDisabled;
-        state.originalDisabled[a.id] = wantDisabled;
-        if (want || wantDisabled) state.configHasEntry[a.id] = true;
-        else if (r.action === "removed-agent") state.configHasEntry[a.id] = false;
+        changed = r.changed;
+        const removed = {};
+        for (const id of r.removedIds || []) removed[id] = true;
+        for (const p of pending) {
+          state.original[p.id] = p.want;
+          state.disabled[p.id] = p.wantDisabled;
+          state.originalDisabled[p.id] = p.wantDisabled;
+          if (p.want || p.wantDisabled) state.configHasEntry[p.id] = true;
+          else if (removed[p.id]) state.configHasEntry[p.id] = false;
+        }
       } else {
-        failures.push(a.id + ": " + (errText(r.error) || t("err.unknown")));
+        failures.push(edits.map(function (e) { return e.id; }).join(", ") + ": " + (errText(r.error) || t("err.unknown")));
       }
     }
 
     let optionsChanged = false;
     if (state.omo.installed && state.omo.dirty) {
-      const r = await omo.writeOptions(run, scoped, state.omo.options);
+      const r = await omo.writeOptions(run, env, state.omo.options);
       if (r.ok) {
         optionsChanged = true;
         state.omo.original = omoOptionsKey(state.omo.options);
@@ -1340,8 +1097,7 @@ module.exports = plugin.defineWindow(function (ctx) {
     });
   }
 
-  // 把当前作用域的 agent 模型恢复默认：删掉当前配置文件里对应的 model 覆盖，
-  // 也就是改回「与会话相同」。项目级和全局的行为一致，只改当前作用域那一份配置。
+  // 全局模型恢复默认：只删全局配置里的 model 覆盖，改回「与会话相同」，不动 disabled 等其它字段
   async function resetDefaults() {
     if (state.busy) return;
     const env = currentEnv();
@@ -1350,35 +1106,30 @@ module.exports = plugin.defineWindow(function (ctx) {
       setMessage(t("msg.readOnlyServer"), true);
       return;
     }
-    if (state.scope === "project" && !state.projectDir) {
-      setMessage(t("scope.needProject"), true);
-      return;
-    }
 
     state.busy = true;
     setMessage(t("msg.resetting"));
     touch();
 
-    const scoped = await scopedEnvFor(env);
     const edits = [];
     for (const a of state.agents) {
-      // 只处理当前有模型值的 agent，没设模型的本来就是「与会话相同」
-      const had = !!state.original[a.id] || !!state.picks[a.id];
-      if (!had) continue;
+      if (!state.original[a.id] && !state.picks[a.id]) continue;
       edits.push({ id: a.id, model: INHERIT });
     }
 
-    const r = edits.length ? await applyAgentModels(run, scoped, edits) : { ok: true, changed: 0, changedIds: [] };
+    const r = edits.length ? await applyAgentModels(run, env, edits, yieldSlice) : { ok: true, changed: 0, changedIds: [] };
     state.busy = false;
     if (!r.ok) {
       const msg = errText(r.error) || t("err.writeFailed");
       setMessage(msg, true);
       toast.Show({ title: t("toast.saveFailed"), description: msg, variant: "error" });
+      touch();
       return;
     }
     if (!r.changed) {
       setMessage(t("toast.noChanges"));
       toast.Show({ title: t("toast.noChanges") });
+      touch();
       return;
     }
 
@@ -1388,14 +1139,13 @@ module.exports = plugin.defineWindow(function (ctx) {
       const msg = t("msg.savedReloadFailed", { error: errText(rr.error) || t("err.reloadFailed") });
       setMessage(msg, true);
       toast.Show({ title: t("toast.saved"), description: msg, variant: "error" });
+      touch();
       return;
     }
-    // 不立刻重读整份列表（reload 后模型目录还要过几秒才加载完），只补读一次 /api/config，
-    // 让界面拿到当前作用域合并后的生效值：项目里删掉覆盖后仍可能继承全局的模型。
-    const fresh = await fetchConfig(env.serverKey, requestDirectory(env));
+    const fresh = await fetchConfig(env.serverKey);
     if (fresh) {
       for (const a of state.agents) {
-        const parsed = parseModel(fresh.agents[a.id] && fresh.agents[a.id].model);
+        const parsed = parseModel(fresh[a.id] && fresh[a.id].model);
         state.picks[a.id] = parsed;
         state.original[a.id] = modelKey(parsed);
       }
@@ -1560,7 +1310,7 @@ module.exports = plugin.defineWindow(function (ctx) {
       const key = state.current;
       const env = state.envs.find(function (e) { return e.key === key; });
       const res = env
-        ? await fetchServerLists(env.serverKey, function () { return state.current !== key; }, requestDirectory(env))
+        ? await fetchServerLists(env.serverKey, function () { return state.current !== key; })
         : null;
       if (state.current !== key) return;
       if (res && res.modelsRes.ok && res.modelsRes.models.length > 0) {
@@ -1737,7 +1487,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // 底部动作条
   function actions(view) {
     const env = state.envs.find(function (e) { return e.key === state.current; });
-    const canWrite = !!(env && env.writable && (state.scope !== "project" || state.projectDir));
+    const canWrite = env && env.writable;
 
     return ui.row({ key: "actions", gap: 8, align: "center" }, [
       ui.button({
@@ -1749,20 +1499,20 @@ module.exports = plugin.defineWindow(function (ctx) {
         onPress: function () { saveAll(); },
       }),
       ui.button({
+        key: "reset-default",
+        text: t("action.resetDefault"),
+        variant: "neutral",
+        size: "small",
+        disabled: state.busy || !canWrite,
+        onPress: function () { resetDefaults(); },
+      }),
+      ui.button({
         key: "reload",
         text: t("action.reload"),
         variant: "neutral",
         size: "small",
         disabled: state.busy || !canWrite,
         onPress: function () { reload(); },
-      }),
-      ui.button({
-        key: "reset-default",
-        text: t("action.resetDefault"),
-        variant: "neutral",
-        size: "small",
-        disabled: state.busy || state.loading || !canWrite || state.agents.length === 0,
-        onPress: function () { resetDefaults(); },
       }),
       ui.text(state.message || "", {
         key: "status",
@@ -1775,7 +1525,7 @@ module.exports = plugin.defineWindow(function (ctx) {
   // omo 安装状态 + 选项开关。只在可写服务器上给安装按钮；装好后才能改选项
   function omoSection(view) {
     const env = currentEnv();
-    const canWrite = !!(env && env.writable && (state.scope !== "project" || state.projectDir));
+    const canWrite = !!(env && env.writable);
     const o = state.omo;
     const busy = state.busy || o.busy;
 
@@ -1960,7 +1710,7 @@ module.exports = plugin.defineWindow(function (ctx) {
     return blocks;
   }
 
-  // 页面主体（设置页和右侧面板共用，作用域由调用方通过 requestScope 指定）
+  // 页面主体
   function page(view) {
     const blocks = [];
 
@@ -2098,8 +1848,6 @@ module.exports = plugin.defineWindow(function (ctx) {
       { id: "agent-title", title: t("entry.title"), keywords: "title 后台" },
     ],
     render: function (view) {
-      // 设置页固定改全局配置，不跟项目走
-      requestScope("global", "");
       return page(view);
     },
     // 服务器选择器放页头右上角，跟 Rune 自带的角色页一致
@@ -2108,33 +1856,12 @@ module.exports = plugin.defineWindow(function (ctx) {
     },
   }));
 
-    // 右侧标签里的设置面板：跟设置页共用同一套页面，固定显示当前会话项目的项目级设置
-    track(ctx.AddPanel({
-      id: PANEL_ID,
-      title: t("panel.title"),
-      description: t("panel.description"),
-      icon: "settings",
-      order: 70,
-      width: 520,
-      mobile: { title: t("panel.title"), order: 70, kind: "drawer", icon: "settings" },
-      render: function (view) { return panelPage(view); },
-      onFocus: function (props) { focusPanel(props); },
-    }));
-
     track(ctx.AddCommand({
     id: "open",
     title: t("command.open"),
     group: t("group.models"),
     run: function () { layoutOpen(); },
   }));
-
-    track(ctx.AddCommand({
-      id: "open-panel",
-      title: t("command.openPanel"),
-      group: t("group.models"),
-      requiresSession: true,
-      run: function () { layout.OpenPanel(PANEL_ID); },
-    }));
   }
 
   registerAll();
@@ -2146,12 +1873,28 @@ module.exports = plugin.defineWindow(function (ctx) {
     layout.OpenSettings(PAGE_ID);
   }
 
-  // 服务器列表变了（在别的设置页加了服务器、或 WSL 发行版增减）就重扫。
-  // 只比 key 指纹：健康状态每几秒跳一次，跟着重扫会一直起 PowerShell。
+  // 服务器列表变了（在别的设置页加了服务器、或 WSL 发行版晚一点上线）就重扫。
+  // 只比 key 指纹：健康状态每几秒跳一次，不触发重扫。
+  // 注意 busy/loading 时不能直接丢事件：启动首次扫描还没结束时 WSL 出现，之前直接 return 就再也不会自动出现了。
+  let rescanPending = false;
+  function scheduleRescan() {
+    if (rescanPending) return;
+    rescanPending = true;
+    task.spawn(async function () {
+      try {
+        for (let i = 0; i < 300 && (state.busy || state.loading); i++) {
+          await task.wait(0.1);
+        }
+        if (envSignature() !== lastSignature) await refresh();
+      } finally {
+        rescanPending = false;
+      }
+    });
+  }
+
   servers.Changed.Connect(function () {
-    if (state.busy) return;
     if (envSignature() === lastSignature) return;
-    refresh();
+    scheduleRescan();
   });
 
   // 启动时扫一次

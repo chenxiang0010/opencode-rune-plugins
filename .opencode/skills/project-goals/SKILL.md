@@ -22,10 +22,10 @@ description: 本仓库及核心子系统的可量化成功标准。设计、实�
 
 ### rune-omo（含 `.server` 服务端半）
 
-- **作用域隔离**：全局设置只改全局 `opencode.jsonc`；右侧面板只改项目 `.opencode/opencode.jsonc` 指向的 `project-config/<项目名>-<哈希>/` 文件；另一层文件哈希不变。
-- **项目链接**：`.opencode/opencode.jsonc`、`.opencode/oh-my-opencode.jsonc` 保持符号链接；`.git/info/exclude` 有对应条目；被 git 跟踪的配置不替换、不忽略。
-- **模型/档位完整**：加载完成后右侧面板模型数 = `/api/model` 总数且缺少的配置 provider 数 = 0（本机当前 79：magpie 70 + opencode 9）；有 variants 的模型必须出现档位下拉；选 `max` 保存后项目配置里 `agents.<id>.model.variant == "max"`。reload 后要等 provider 加载完（实测约 1-2 秒从 9 变 79），不完整结果不写缓存。
-- **恢复默认**：全局和项目都只删当前作用域的 `model` 覆盖，回到与会话相同；保留 `disabled` 等字段；agent 删空后文件回到 `{}`，不留下 `{"agents":{}}`。
+- **只保留全局设置**：只改各服务器全局 `opencode.jsonc` 和插件目录 `options.json`；没有项目级设置、没有右侧标签面板；WSL 存在 `opencode.jsonc` 时不改 `opencode.json`。
+- **无全局软链接**：服务端不再创建或迁移 `.omo` / `opencode.jsonc` / `oh-my-opencode.jsonc` 到全局目录的链接；既有链接回退为本地实体文件且内容哈希不变。
+- **模型/档位完整**：加载完成后全局设置页模型数 = `/api/model` 总数且缺少的配置 provider 数 = 0（本机当前 79：magpie 70 + opencode 9）；有 variants 的模型必须出现档位下拉；reload 后要等 provider 加载完（实测约 1-2 秒从 9 变 79），不完整结果不写缓存。
+- **恢复默认**：只删全局配置的 `model` 覆盖，回到与会话相同；保留 `disabled` 等字段；agent 删空后不留下 `{"agents":{}}`。
 - **远程/只读**：非本机且非 WSL 的远程服务器写入必须被拒绝，不能偷偷改本地。
 - **服务端半**：安装把 `.server/` 复制到服务器 `~/.config/opencode/plugins/rune-omo/` 并清掉旧 git omo-compat 条目；卸载删目录；`rune-omo/.server` 的 `bun run typecheck` 0 错误（依赖存在时）。
 

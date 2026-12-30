@@ -27,17 +27,15 @@ rune-go-usage、rune-taskgraph 来自社区开源插件（原作者与许可证�
 
 ## rune-omo
 
-**设置 → OMO**，或 Ctrl+K 输入「OMO 设置」。设置页只编辑全局配置，没有作用域切换，也没有在右侧标签打开的按钮。右侧标签的「OMO 设置」面板仍保留（Ctrl+K 输入「在右侧标签打开 OMO 设置」，或在会话标签栏打开），固定跟随当前会话的项目，读写该项目的项目级设置（没写时合并全局配置）。
+**设置 → OMO**，或 Ctrl+K 输入「OMO 设置」。只保留全局设置页：读写各服务器的全局 `opencode.jsonc` 和插件目录下的 `options.json`；不支持项目级设置，不提供右侧标签面板，也不再给项目 `.omo` 或配置文件建指向全局目录的软链接。WSL 下全局配置优先用 `~/.config/opencode/opencode.jsonc`（存在 jsonc 时不再误改 `opencode.json`）。
 
 - 顶部是 OMO 插件安装区：选一台服务器，点「安装到服务器」会把插件目录里的 `.server/` 复制到这台服务器的 `~/.config/opencode/plugins/rune-omo/`，并清掉 `opencode.jsonc` 里旧的 git omo-compat 条目；点「卸载」删掉这个目录。OpenCode v2 会自动扫描 `plugins/` 目录加载，无需再往 `plugins` 配置数组里写条目。本机走 PowerShell，WSL 走 `wsl.exe`，远程服务器只读。
 - 装好后可以改 OMO 选项：`agents`（全部 11 个自带 agent）、`builtin_agents`（保留自带 build/plan）、LSP 代码工具（给模型提供诊断、跳转定义、查找引用、符号、重命名和格式化；在服务进程内共享 LSP 管理器，不再每个会话各起一个 MCP 进程，不用可以关掉）和逐个 agent 开关；支持「完整（11）/ 日常（7）/ 极简（4）」三组预设一键切换；还有 9 个旧版 category 到 agent 的映射下拉。选项写在服务器插件目录下的 `options.json`，保存后自动重载配置。
 - OMO 的 11 个 agent 直接在「OMO agent」那组里改：每行有模型按钮、思考档位下拉（兼容读取 `reasoning` / `reasoningEffort`）和启用开关。
-- 下面的「Built In Agent」组列出 OpenCode 默认 agent（General、Build、Compaction、Plan、Summary、Title，未装 OMO 时还有 Explore），渲染方式和 OMO 行一样，每行也有模型、档位和启用开关；关闭会写 `agents.<id>.disabled: true`。改动写回 `opencode.jsonc`，保存后自动重载配置。
-- 底部的「恢复默认」按钮：设置页（全局）和右侧面板（项目）行为一致，都会删掉当前作用域配置里各 agent 的 `model` 覆盖，把模型改回「与会话相同」；全局只改全局 opencode.jsonc，项目只改项目级 opencode.jsonc。项目配置默认仍是空的，不点按钮就继续合并全局。
+- 下面的「Built In Agent」组列出 OpenCode 默认 agent（General、Build、Compaction、Plan、Summary、Title，未装 OMO 时还有 Explore），渲染方式和 OMO 行一样，每行也有模型、档位和启用开关；关闭会写 `agents.<id>.disabled: true`。保存时把所有变更的 model/disabled 合并成一次读、一次写和一次 `bun fmt`，再统一重载配置；本机和 WSL 的文件读写都走 `bun`（Windows 不再逐个 agent 起 PowerShell）。
+- 底部的「恢复默认」按钮：只改当前服务器的全局 `opencode.jsonc`，删掉各 agent 的 `model` 覆盖，把模型改回「与会话相同」，保留 `disabled` 等其它字段。
 - 每个服务器的数据会缓存，切回同一台服务器时直接使用缓存；快速连续切换时旧请求的返回会被丢弃。
 - 只用内置 agent 也能用：关掉 OMO 总开关后，工具、技能、hooks、goal、项目记忆、规则、检查点等继续工作；category 映射和显式写出的 OMO agent 名（oracle、librarian 等）会自动回退到内置 `general`，上下文会提示模型忽略技能里的 OMO 角色名；`prompts/<agent>.md` 覆盖和 `agent_skills` / `agent_mcps` 指令也支持内置 agent。
-- 项目级 `.omo` 目录改成指向全局目录的链接：内容实际存在 `~/.local/share/opencode/omo/<项目名>-<路径哈希>/`，项目里只留 `.omo` 链接（Windows 用 junction，不需要管理员权限，其他系统用软连接）。全局 `.omo` 目录里自带 `.gitignore`（内容 `*`），Windows 下目录链接会被 git 自动忽略；同时把 `.omo` 写进仓库本地的 `.git/info/exclude`，不改项目里的 `.gitignore`。切换分支不影响状态，删掉 `.omo` 只断开链接、全局数据还在；旧项目里已有的实体 `.omo` 目录会在首次使用时自动迁移过去。
-- 项目里已有的 `opencode.jsonc` 和 `.opencode/oh-my-opencode.jsonc` 也会由服务端插件放到全局目录 `~/.local/share/opencode/project-config/<项目名>-<路径哈希>/`，项目里对应的文件换成符号链接，并写进仓库本地的 `.git/info/exclude`（不动项目里的 `.gitignore`）；切分支不会把已有模型/选项配置换掉，旧文件第一次使用时自动迁移过去。被 git 跟踪的配置文件（仓库共享配置）保持原样，不换链接也不忽略。设置页本身只改全局配置。
 - 服务端半新增：更严格的 agent 权限（只读角色禁用 shell/edit/subagent/question）；`task_status` / `task_reply` / `task_report` 子任务控制；goal 按会话存到 `.omo/goal/<sessionID>.json`（原子写，`/goal-state` 支持 `pause` / `resume` / `clear`）；notepad 读写/裁剪/统计工具；工具循环与搜索路径守卫；项目记忆与 `.omo/rules` / `.claude/rules` 规则注入；85%/95% 上下文阈值提醒与 compaction 上下文保留；后台任务并发队列、循环检测和错误分类提示；`project_diagnostics`（优先 tsc --noEmit，缺失时用 LSP 逐文件聚合兜底）；git 影子检查点；`prompts/<agent>.md` 覆盖 prompt；`fallback_models` 同提供商模型回退；`autoinvoke_skills`、`agent_skills` / `agent_mcps` 和 `disabled_mcps`；同步上游 ulw-plan / ulw-execute 技能，新增 codemap / verification-planning / step-back / simplify 技能。
 - 页头右上角是服务器切换，跟 Rune 的服务器列表同步（含 WSL）。
 

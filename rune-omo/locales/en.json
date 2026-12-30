@@ -96,12 +96,8 @@
   "omo.categoryDefault": "Built-in default",
   "omo.lsp": "LSP code tools (MCP)",
   "omo.lspDesc": "Lets the model run LSP diagnostics, go-to-definition, references, symbols, rename and formatting. Runs inside the server process and shares one LSP manager across sessions, so it starts no extra MCP process per session; turn it off if you do not need it.",
-  "panel.title": "OMO settings",
-  "panel.description": "Edit agent models and OMO options in a side tab",
-  "command.openPanel": "Open OMO settings in a side tab",
-  "scope.needProject": "Pick a project first",
-  "action.resetDefault": "Restore defaults",
-  "msg.resetting": "Restoring defaults…",
-  "toast.defaultsRestored": "Defaults restored",
-  "toast.defaultsRestoredDesc": "Reset models for {{count}} agents"
+  "action.resetDefault": "Reset to default",
+  "msg.resetting": "Resetting to default…",
+  "toast.defaultsRestored": "Reset to default",
+  "toast.defaultsRestoredDesc": "Cleared model overrides for {{count}} agents"
 }

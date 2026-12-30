@@ -12,10 +12,9 @@ description: 本仓库（OpenCode Rune 插件集合）的长期决策原则。�
    - 同步 `rune-go-usage` / `rune-taskgraph` / `rune-bots` 时只移植有价值改动，保本地补丁，更新 `README.md` 上游基准表；上游改了类似内容也以我们的为准。
    - 证据：README 基准表与本地改动说明；`708f172`、`89f7678`、`rune-bots` 本地修复。
 
-2. **用户项目里只留入口，真实数据放全局**
-   - 选 A：`.omo`、`.opencode/opencode.jsonc`、`.opencode/oh-my-opencode.jsonc` 用链接指向 `~/.local/share/opencode/...`（或 `project-config/<项目名>-<哈希>/`）；忽略规则写 `.git/info/exclude`；被 git 跟踪的配置保持原样；迁移先复制保留原内容。选 B：直接改写项目配置、改项目 `.gitignore` 或 tracked 文件。
-   - 全局设置页只写全局；右侧面板只写当前项目在全局的那份；不把合并结果回写到另一层。
-   - 证据：`3cddbcd`、`4db2199`、`8c0bc08`、README。
+2. **设置只走全局，项目里不建全局配置软链接**
+   - 选 A：rune-omo 只编辑各服务器的全局 `opencode.jsonc` 和插件目录 `options.json`；项目 `.omo` 保持本地实体目录，不链接到 `~/.local/share/opencode/omo`，也不给项目配置建 `project-config` 链接。选 B：恢复项目级设置页/右侧标签，或把 `.omo`、`opencode.jsonc` 软链接到全局目录。
+   - 证据：用户明确回退项目级设置、右侧标签和全局软链接（取代 `23389d0`、`3cddbcd`、`8c0bc08`）。
 
 3. **默认减法：旧入口可直接删/合并，不留兼容壳**
    - 选 A：删 `rune-clone` 并入 `rune-new-session`、去掉设置页作用域切换、删壁纸 `FromEncoded` 绕行；选 B：保留旧入口/兼容 stub/投机 guard。
@@ -38,8 +37,9 @@ description: 本仓库（OpenCode Rune 插件集合）的长期决策原则。�
    - 证据：`jsonc.js`、`writeConfig`、README 坑 19/20。
 
 7. **按环境走正确通道，远程只读**
-   - 选 A：Windows 用 PowerShell UTF-8 无 BOM；WSL 用 `wsl.exe`（login PATH、不依赖 UNC 路径、脚本末尾保证退出 0）；远程按地址服务器只读；选 B：一条路径/一条命令硬套所有环境。
+   - 选 A：rune-omo 配置读写在本机和 WSL 都走 `bun`（内容 base64 走 stdin，写 UTF-8 无 BOM；批量 model/disabled 改动一次读完一次写完再统一 reload）；WSL 用 `wsl.exe`（login PATH、不依赖 UNC 路径）；插件安装/卸载等目录操作 Windows 用 PowerShell；远程按地址服务器只读；选 B：逐 agent 反复起 PowerShell 读写、或把 Windows 写法硬套 WSL。
    - 可选外部工具缺失必须降级（如 `magick` 不存在时保留原格式），不阻塞主流程。
+   - Psychoscript 单段同步执行超过 250ms 不 await 会被宿主以 `Stopped drawing` 杀掉：批量 jsonc 编辑不能在一口气循环里全改完，要用 `task.wait(0.001)` 等真定时器 Promise 每几个 agent 让出一次协程；监听 `servers.Changed` 时 busy/loading 不能丢事件（会漏掉启动时才上线的 WSL）。
    - 证据：README 坑 16-18/24，`config.js`/`envs.js`。
 
 8. **宿主已有能力优先，插件小而独立**

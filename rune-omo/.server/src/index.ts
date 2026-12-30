@@ -33,7 +33,6 @@ import { lspTools } from "./lsp-tools"
 import { lookAtTool } from "./look-at"
 import type { PromptFile, SessionLike } from "./sessions"
 import { normalizeSubagentInput } from "./mapping"
-import { ensureProjectOmoDir } from "./project-state"
 import { addLegacySubagentProperties } from "./tool-schema"
 
 const TOOL_NAME = "call_omo_agent"
@@ -134,99 +133,24 @@ function promptDirectivesFor(options: AnyRecord, agentId: string): string {
   return out
 }
 
-/** 插件目录下由 Rune 设置页写入的全局选项文件路径 */
+/** 插件目录下由 Rune 设置页写入的选项文件路径 */
 function optionsFilePath(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "..", "options.json")
 }
 
-/** 项目级选项文件候选：跟上游 oh-my-opencode 约定一致，项目里已有哪个就用哪个 */
-function projectOptionsCandidates(directory: string): string[] {
-  return [
-    resolve(directory, ".opencode", "oh-my-opencode.jsonc"),
-    resolve(directory, ".opencode", "oh-my-opencode.json"),
-    resolve(directory, ".opencode", "oh-my-openagent.jsonc"),
-    resolve(directory, ".opencode", "oh-my-openagent.json"),
-  ]
-}
-
-/** 项目里实际存在的选项文件；没有就返回空串 */
-function projectOptionsFilePath(directory: string | undefined): string {
-  if (!directory) return ""
-  for (const file of projectOptionsCandidates(directory)) {
-    if (existsSync(file)) return file
-  }
-  return ""
-}
-
-/** 去掉 JSONC 的注释和尾逗号再解析；文件缺失或格式不对返回 null */
-function parseJsonc(text: string): unknown {
-  let out = ""
-  let i = 0
-  let inString = false
-  while (i < text.length) {
-    const c = text[i]
-    if (inString) {
-      out += c
-      if (c === "\\") {
-        out += text[i + 1] ?? ""
-        i += 2
-        continue
-      }
-      if (c === '"') inString = false
-      i += 1
-      continue
-    }
-    if (c === '"') {
-      inString = true
-      out += c
-      i += 1
-      continue
-    }
-    // 行注释 // 和块注释 /* */ 直接跳过
-    if (c === "/" && text[i + 1] === "/") {
-      i += 2
-      while (i < text.length && text[i] !== "\n") i += 1
-      continue
-    }
-    if (c === "/" && text[i + 1] === "*") {
-      i += 2
-      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1
-      i += 2
-      continue
-    }
-    // 尾逗号：逗号后只跟空白再接 } 或 ] 时丢掉
-    if (c === ",") {
-      let j = i + 1
-      while (j < text.length && /\s/.test(text[j])) j += 1
-      if (text[j] === "}" || text[j] === "]") {
-        i += 1
-        continue
-      }
-    }
-    out += c
-    i += 1
-  }
-  return JSON.parse(out)
-}
-
-/** 读一个 JSON/JSONC 选项文件；缺失或格式不对返回空对象 */
-function readOptionsFile(file: string): AnyRecord {
+function loadOptions(configured: unknown): AnyRecord {
+  let fileOptions: AnyRecord = {}
   try {
-    if (!file || !existsSync(file)) return {}
-    const parsed = parseJsonc(readFileSync(file, "utf8"))
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as AnyRecord
+    const file = optionsFilePath()
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) fileOptions = parsed as AnyRecord
+    }
   } catch {
-    // 文件缺失或格式错误时退回空对象
+    // options.json 缺失或格式错误时退回默认值
   }
-  return {}
-}
-
-/** 合并选项：全局 options.json < 项目级 .opencode/oh-my-opencode.jsonc < 配置内联 options */
-function loadOptions(configured: unknown, locationDirectory?: string): AnyRecord {
-  const fileOptions = readOptionsFile(optionsFilePath())
-  const projectOptions = readOptionsFile(projectOptionsFilePath(locationDirectory))
   const inline = configured && typeof configured === "object" && !Array.isArray(configured) ? (configured as AnyRecord) : {}
-  return { ...fileOptions, ...projectOptions, ...inline }
+  return { ...fileOptions, ...inline }
 }
 
 function unwrapID(value: unknown): string | undefined {
@@ -263,16 +187,14 @@ function commandPrompt(skill: string, argumentsText: string): string {
 export default {
   id: "rune-omo",
   async setup(ctx) {
-    // 插件加载时先把当前项目的 .omo 切到全局目录链接，后续工具/技能直接用 .omo
-    if (ctx.location?.directory) ensureProjectOmoDir(ctx.location.directory)
     const cleanups: Array<() => Promise<void> | void> = []
     const register = (registration: { dispose: () => Promise<void> | void }) => {
       cleanups.push(() => registration.dispose())
       return registration
     }
 
-    // 选项每次从 options.json / 项目级选项文件现读：opencode reload 会重放 transform，改完设置不用重启服务器
-    const optionsNow = (): AnyRecord => loadOptions(ctx.options, ctx.location?.directory)
+    // 选项每次从 options.json 现读：opencode reload 会重放 transform，改完设置不用重启服务器
+    const optionsNow = (): AnyRecord => loadOptions(ctx.options)
     const categoriesOf = (options: AnyRecord): Record<string, unknown> | undefined =>
       options.categories && typeof options.categories === "object" && !Array.isArray(options.categories)
         ? (options.categories as Record<string, unknown>)
@@ -395,17 +317,14 @@ export default {
 
     // Resolve the project directory for a session, falling back to the plugin location.
     const sessionDirectory = async (sessionID: string): Promise<string> => {
-      let directory = ctx.location.directory
       try {
         const info = (await ctx.session.get({ sessionID })) as unknown as AnyRecord
         const location = info?.location as AnyRecord | undefined
-        if (typeof location?.directory === "string") directory = location.directory
+        if (typeof location?.directory === "string") return location.directory
       } catch {
-        // 拿不到会话目录时退回插件所在目录
+        // fall through to the plugin location
       }
-      // 每次用到目录前都确保 .omo 是指向全局目录的链接（已建好时只做一次 lstat）
-      ensureProjectOmoDir(directory)
-      return directory
+      return ctx.location.directory
     }
 
     const backgroundContext = {
@@ -886,25 +805,19 @@ export default {
       }),
     )
 
-    // 监听全局 options.json 和项目级选项文件：Rune 设置页保存后自动重放受影响的注册表，
+    // 监听 options.json：Rune 设置页保存后自动重放受影响的注册表，
     // 即使 opencode reload 命令不可用（或宿主没有 CLI 通道）也能即时生效。
     try {
-      const watchPaths = [optionsFilePath()]
-      const watchLocation = ctx.location?.directory
-      // 项目文件可能还没建：把候选路径都列入监听，建出来也能发现
-      if (watchLocation) watchPaths.push(...projectOptionsCandidates(watchLocation))
+      const watchPath = optionsFilePath()
       // 用 mtime + 大小做快照，避免 watcher 在文件内容没变时重复触发
-      const snapshot = (): string =>
-        watchPaths
-          .map((file) => {
-            try {
-              const info = statSync(file)
-              return `${file}:${info.mtimeMs}:${info.size}`
-            } catch {
-              return `${file}:none`
-            }
-          })
-          .join("|")
+      const snapshot = (): string => {
+        try {
+          const info = statSync(watchPath)
+          return `${info.mtimeMs}:${info.size}`
+        } catch {
+          return ""
+        }
+      }
       let lastSnapshot = snapshot()
       let reloading = false
       const reloadRegistries = async () => {

@@ -24,8 +24,9 @@ async function probeWsl(run, distro) {
   // 一次 shell 调用拿全部信息，省往返
   const script = [
     'echo "HOME=$HOME"',
+    // jsonc 优先：两个都存在时只取第一个，不能像原来那样循环覆盖成 json
     'for p in "$HOME/.config/opencode/opencode.jsonc" "$HOME/.config/opencode/opencode.json"; do',
-    '  [ -f "$p" ] && echo "CONFIG=$p"',
+    '  [ -f "$p" ] && { echo "CONFIG=$p"; break; }',
     'done',
     'for c in "$HOME/.bun/bin/opencode" "$HOME/.local/bin/opencode" "$HOME/.opencode/bin/opencode"; do',
     '  [ -x "$c" ] && echo "CLI=$c" && break',

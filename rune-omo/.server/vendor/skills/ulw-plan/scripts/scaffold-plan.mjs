@@ -83,24 +83,19 @@ function assertContainedPath(parent, child, message) {
   }
 }
 
-async function mkdirWithoutSymlinks(dir, stopAt, allowLinkAt) {
+async function mkdirWithoutSymlinks(dir, stopAt) {
   if (dir === stopAt) return
   const parent = dirname(dir)
   if (parent === dir || relative(stopAt, dir).startsWith("..") || isAbsolute(relative(stopAt, dir))) {
     throw new Error(`refused: path escapes the workspace root: ${dir}`)
   }
-  await mkdirWithoutSymlinks(parent, stopAt, allowLinkAt)
+  await mkdirWithoutSymlinks(parent, stopAt)
   const stat = await lstat(dir).catch((err) => {
     if (err && err.code === "ENOENT") return null
     throw err
   })
   if (stat) {
     if (stat.isSymbolicLink()) {
-      // .omo 本身可以是指向全局目录的链接（rune-omo 插件负责），它下面的路径组件仍禁止链接
-      if (allowLinkAt && resolve(dir) === resolve(allowLinkAt)) {
-        const targetStat = await lstat(await realpath(dir)).catch(() => null)
-        if (targetStat?.isDirectory()) return
-      }
       throw new Error(`refused: path component is a symlink: ${dir}`)
     }
     if (!stat.isDirectory()) {
@@ -112,15 +107,16 @@ async function mkdirWithoutSymlinks(dir, stopAt, allowLinkAt) {
 }
 
 async function assertSafeWriteParent(cwd, target) {
+  const workspaceReal = await realpath(cwd)
   const workspaceRoot = resolve(cwd)
   const omoRoot = resolve(cwd, ".omo")
   const parent = dirname(target)
   assertContainedPath(workspaceRoot, parent, `refused: path escapes the workspace root: ${target}`)
   assertContainedPath(omoRoot, parent, `refused: ulw-plan may only write under .omo/: ${target}`)
-  await mkdirWithoutSymlinks(parent, workspaceRoot, omoRoot)
+  await mkdirWithoutSymlinks(parent, workspaceRoot)
   const omoReal = await realpath(omoRoot)
   const parentReal = await realpath(parent)
-  // 以 .omo 的真实路径为写入边界：.omo 可以链接到全局目录，但链接下面的真实路径不能逃出它
+  assertContainedPath(workspaceReal, parentReal, `refused: path escapes the workspace root through symlinks: ${target}`)
   assertContainedPath(omoReal, parentReal, `refused: ulw-plan may only write under .omo/ through real paths: ${target}`)
 }
 
